@@ -1,6 +1,6 @@
 # Vulnerability and CVE scanning: a thin caller of the organization's shared
-# reusable workflow, so the scanners and their pins live in one place. This
-# repository is public, so results go to the code-scanning tab. SAST is
+# reusable workflow, so the scanners and their pins live in one place. While
+# this repository is public, results go to the code-scanning tab. SAST is
 # diff-gated on pull requests: only newly introduced findings block.
 name: Security
 
@@ -26,4 +26,4 @@ jobs:
       security-events: write # SARIF to the code-scanning tab
     with:
       language: go
-      is-public: true
+      is-public: ${{ !github.event.repository.private }}

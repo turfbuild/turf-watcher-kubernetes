@@ -39,7 +39,8 @@ jobs:
       - run: go version
       # SARIF output always exits 0; the text run below is the gate.
       - run: govulncheck -format sarif ./... > govulncheck.sarif
-      - if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+      # Code scanning takes results from a public repository only.
+      - if: (!github.event.repository.private) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: github/codeql-action/upload-sarif@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4.38.2
         with:
           sarif_file: govulncheck.sarif
