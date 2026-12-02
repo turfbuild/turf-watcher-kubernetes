@@ -96,7 +96,9 @@ can appear as two items. Each is answered under its own identity.
 ## Posting
 
 `Content-Type: application/cloudevents-batch+json`. The body is a JSON array of
-[CloudEvents](https://cloudevents.io) 1.0 in JSON format. Only the batch format is taken.
+[CloudEvents](https://cloudevents.io) 1.0 in JSON format. Only the batch format is taken: one
+event alone is still sent as an array of one. A sender that cannot set the batch content type
+may send the same body as `application/json`.
 
 Every event has:
 
@@ -229,7 +231,7 @@ for a while, and on a timer.
 | 200 | Taken. Refusals of single events are counted in the answer. |
 | 400 | The body is not a JSON array, the source's name is malformed, or the URL shape is not the one the engine serves. |
 | 404 | The source is not registered, or not for this provider type, or was removed while a watch set call waited. |
-| 415 | The content type is not a CloudEvents batch. |
+| 415 | The content type is neither the CloudEvents batch type nor `application/json`. |
 | 401, 403 | From a proxy in front of the engine: the credential was refused. |
 
 ## Authentication
