@@ -11,14 +11,66 @@ dials out: nothing connects to it but the kubelet's probes and a metrics scraper
 
 ## How it fits
 
+```mermaid
+flowchart LR
+  subgraph west["cluster: west"]
+    ww["turf-watcher"]
+    wo["Deployments, ConfigMaps, ..."]
+    ww -. "list / watch" .-> wo
+  end
+  subgraph east["cluster: east"]
+    ew["turf-watcher"]
+    eo["Deployments, ConfigMaps, ..."]
+    ew -. "list / watch" .-> eo
+  end
+  subgraph mgmt["management plane"]
+    proxy["authenticating proxy<br/>(examples/envoy)"]
+    engine["Turf engine<br/>drift sources: west, east"]
+    ws["workspace<br/>kubernetes.west → west<br/>kubernetes.east → east"]
+    proxy -- "turf.Signals<br/>(token stripped)" --> engine
+    engine --- ws
+  end
+  ww -- "signals, resyncs, heartbeats<br/>+ service account token" --> proxy
+  ew -- "signals, resyncs, heartbeats<br/>+ service account token" --> proxy
+  engine -. "confirming read<br/>through the provider" .-> wo
+  engine -. "confirming read<br/>through the provider" .-> eo
+```
+
+One workspace on the management plane manages both clusters, through one provider
+configuration each:
+
+```hcl
+provider "kubernetes" {
+  alias       = "west"
+  config_path = "~/.kube/west"
+}
+
+provider "kubernetes" {
+  alias       = "east"
+  config_path = "~/.kube/east"
+}
+
+resource "kubernetes_deployment_v1" "web_west" {
+  provider = kubernetes.west
+  # ...
+}
+
+resource "kubernetes_deployment_v1" "web_east" {
+  provider = kubernetes.east
+  # ...
+}
+```
+
 1. An operator registers a **drift source** at the engine, one per cluster:
 
    ```sh
-   turf-engine drift source add prod-east --provider hashicorp/kubernetes
+   turf-engine drift source add west --provider hashicorp/kubernetes
+   turf-engine drift source add east --provider hashicorp/kubernetes
    ```
 
-2. A workspace **binds** one of its provider configurations to the source. The objects
-   that configuration manages become the source's **watch set**.
+2. A workspace **binds** each of its provider configurations to its cluster's source
+   (`kubernetes.west` to `west`, `kubernetes.east` to `east`). The objects a configuration
+   manages become its source's **watch set**.
 3. **The watcher feeds the source.** It long-polls the watch set, opens an informer per
    kind and namespace the set names, and posts what it sees as CloudEvents: a signal per
    change, a resync of its whole view when it may have missed events, and a heartbeat
@@ -33,7 +85,7 @@ The wire contract is in [`docs/protocol.md`](docs/protocol.md).
 helm install turf-watcher oci://ghcr.io/turfbuild/charts/turf-watcher-kubernetes \
   --namespace turf-system --create-namespace \
   --set engine.url=https://signals.example.com \
-  --set source=prod-east \
+  --set source=east \
   --set token.audience=https://signals.example.com
 ```
 
