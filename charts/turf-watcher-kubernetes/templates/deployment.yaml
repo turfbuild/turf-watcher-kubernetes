@@ -1,0 +1,132 @@
+{{- $tokenDir := "/var/run/secrets/turf.build/watcher" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "turf-watcher.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "turf-watcher.labels" . | nindent 4 }}
+spec:
+  # One replica, replaced rather than rolled. There is no leader election: a
+  # second replica would send every signal twice.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "turf-watcher.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "turf-watcher.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "turf-watcher.serviceAccountName" . }}
+      # The watcher reads the Kubernetes API with the pod's own token.
+      automountServiceAccountToken: true
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: watcher
+          image: {{ include "turf-watcher.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with .Values.extraArgs }}
+          args:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          env:
+            - name: TURF_WATCHER_ENGINE_URL
+              value: {{ required "engine.url is required" .Values.engine.url | quote }}
+            - name: TURF_WATCHER_SOURCE
+              value: {{ required "source is required" .Values.source | quote }}
+            - name: TURF_WATCHER_PROVIDER
+              value: {{ join "," .Values.providers | quote }}
+            {{- if not .Values.engine.scopes }}
+            - name: TURF_WATCHER_SCOPES_OFF
+              value: "true"
+            {{- end }}
+            # Set explicitly, so a missing token is an error at start rather
+            # than requests without one.
+            - name: TURF_WATCHER_TOKEN_FILE
+              value: {{ printf "%s/token" $tokenDir }}
+            - name: TURF_WATCHER_PROBE_ADDRESS
+              value: ":8081"
+            - name: TURF_WATCHER_METRICS_ADDRESS
+              value: {{ if .Values.metrics.enabled }}{{ printf ":%d" (int .Values.metrics.service.port) | quote }}{{ else }}""{{ end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: probes
+              containerPort: 8081
+            {{- if .Values.metrics.enabled }}
+            - name: metrics
+              containerPort: {{ .Values.metrics.service.port }}
+            {{- end }}
+          # Liveness is the process alone. Readiness also says whether the
+          # watcher is watching: it is not ready while the drift source is
+          # unregistered or the proxy refuses its token, and it recovers by
+          # itself, so neither restarts the pod.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: probes
+            periodSeconds: 20
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: probes
+            periodSeconds: 5
+            failureThreshold: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: engine-token
+              mountPath: {{ $tokenDir }}
+              readOnly: true
+      volumes:
+        # The bearer token for the engine's proxy: this service account's token
+        # for the engine's audience, which the kubelet rotates.
+        - name: engine-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  audience: {{ include "turf-watcher.audience" . | quote }}
+                  expirationSeconds: {{ int .Values.token.expirationSeconds }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

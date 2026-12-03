@@ -1,0 +1,17 @@
+{{- if .Values.metrics.enabled }}
+# Metrics only. Nothing else dials in to the watcher.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "turf-watcher.fullname" . }}-metrics
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "turf-watcher.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "turf-watcher.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: metrics
+      port: {{ .Values.metrics.service.port }}
+      targetPort: metrics
+{{- end }}

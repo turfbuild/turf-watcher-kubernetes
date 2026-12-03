@@ -1,0 +1,29 @@
+# Vulnerability and CVE scanning: a thin caller of the organization's shared
+# reusable workflow, so the scanners and their pins live in one place. This
+# repository is public, so results go to the code-scanning tab. SAST is
+# diff-gated on pull requests: only newly introduced findings block.
+name: Security
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 15 * * MON"
+  workflow_dispatch:
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  security:
+    uses: turfbuild/.github/.github/workflows/security-scan.yml@main
+    permissions:
+      contents: read
+      security-events: write # SARIF to the code-scanning tab
+    with:
+      language: go
+      is-public: true

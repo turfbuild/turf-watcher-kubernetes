@@ -1,0 +1,47 @@
+name: govulncheck
+
+# The vulnerability database changes without the code changing, so this also
+# runs daily. A failed scheduled run notifies whoever last changed the cron.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '23 6 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # The source, with the Go the release is built with (go.mod's toolchain
+  # line): govulncheck judges standard-library findings by the go on PATH.
+  source:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # One setup-go only: it exports GOTOOLCHAIN=local, and a second setup-go
+      # then reads go.mod's go line instead of its toolchain line.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      # renovate: datasource=go depName=golang.org/x/vuln
+      - run: go install golang.org/x/vuln/cmd/govulncheck@v1.8.0
+      - run: go version
+      # SARIF output always exits 0; the text run below is the gate.
+      - run: govulncheck -format sarif ./... > govulncheck.sarif
+      - if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: github/codeql-action/upload-sarif@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4.38.2
+        with:
+          sarif_file: govulncheck.sarif
+          category: govulncheck
+      - run: govulncheck ./...

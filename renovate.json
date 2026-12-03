@@ -1,0 +1,16 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["github>turfbuild/.github:renovate-config"],
+  "labels": ["dependencies"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Tool and image versions pinned in workflows, the makefile and the e2e script, each under a `# renovate:` comment",
+      "managerFilePatterns": ["/^\\.github/workflows/.+\\.ya?ml$/", "/^GNUmakefile$/", "/^hack/.+\\.sh$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+.*?(?<currentValue>v\\d+\\.\\d+\\.\\d+)",
+        "# renovate: datasource=(?<datasource>docker) depName=(?<depName>\\S+)\\s+\\S+?:(?<currentValue>\\d+\\.\\d+\\.\\d+)"
+      ]
+    }
+  ]
+}

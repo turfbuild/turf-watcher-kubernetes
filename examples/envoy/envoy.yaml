@@ -1,0 +1,193 @@
+# An authenticating proxy for the Turf engine's turf.Signals endpoint.
+#
+# It admits one watcher to one drift source: a request passes only when it
+# carries a Kubernetes service account token that the watched cluster signed
+# for this audience, the token's subject is the watcher's service account, and
+# the request is a POST to that source's Post or WatchSet path. Everything else
+# on the engine's ingress is out of reach.
+#
+#   no token, a malformed or expired one, a bad signature   -> 401 (jwt_authn)
+#   a valid token for another audience                      -> 403 (jwt_authn)
+#   a valid token for another subject, path or method       -> 403 (rbac)
+#
+# The ${...} placeholders are filled with envsubst; see README.md. Validate the
+# result with:
+#   docker run --rm -v "$PWD/envoy.filled.yaml:/etc/envoy/envoy.yaml:ro" \
+#     envoyproxy/envoy:v1.40.2 --mode validate -c /etc/envoy/envoy.yaml
+static_resources:
+  listeners:
+    - name: signals
+      address:
+        socket_address: { address: 0.0.0.0, port_value: 8080 }
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: signals
+                # Paths are normalized before the RBAC filter compares them, so
+                # ".." segments, doubled slashes and escaped slashes cannot
+                # reach another source's paths.
+                normalize_path: true
+                merge_slashes: true
+                path_with_escaped_slashes_action: REJECT_REQUEST
+                # A watch set call is a long poll the engine holds for up to
+                # five minutes. Both timeouts sit above that ceiling.
+                stream_idle_timeout: 360s
+                route_config:
+                  name: signals
+                  virtual_hosts:
+                    - name: engine
+                      domains: ["*"]
+                      routes:
+                        - match: { prefix: "/" }
+                          route:
+                            cluster: engine
+                            timeout: 360s
+                            idle_timeout: 360s
+                http_filters:
+                  # 1. Verify the token. A request without a valid token for
+                  #    this issuer and audience is answered 401 here.
+                  - name: envoy.filters.http.jwt_authn
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication
+                      providers:
+                        cluster-a:
+                          # The watched cluster's service account issuer:
+                          #   kubectl get --raw /.well-known/openid-configuration
+                          issuer: "${JWT_ISSUER}"
+                          # The audience the watcher's token is minted for (the
+                          # chart's token.audience).
+                          audiences: ["${JWT_AUDIENCE}"]
+                          # The cluster's signing keys, inline:
+                          #   kubectl get --raw /openid/v1/jwks
+                          # Re-fill and restart when the cluster rotates its keys.
+                          local_jwks:
+                            inline_string: '${JWKS}'
+                          # A cloud cluster publishes its keys; fetch them
+                          # instead of local_jwks (and add the jwks cluster
+                          # below):
+                          # remote_jwks:
+                          #   http_uri:
+                          #     uri: https://oidc.example.com/id/EXAMPLE/keys
+                          #     cluster: jwks
+                          #     timeout: 5s
+                          #   cache_duration: 300s
+                          #
+                          # Strip the token once it is verified, so no credential
+                          # reaches the engine or its request journal. false is
+                          # the default; it is spelled out so nobody flips it.
+                          forward: false
+                          # Hand the verified claims to the RBAC filter.
+                          payload_in_metadata: jwt_payload
+                      rules:
+                        - match: { prefix: "/" }
+                          requires: { provider_name: cluster-a }
+                  # 2. Admit one subject to one source's two paths, POST only.
+                  #    Anything else is answered 403.
+                  - name: envoy.filters.http.rbac
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBAC
+                      rules:
+                        action: ALLOW
+                        policies:
+                          source-a:
+                            permissions:
+                              - and_rules:
+                                  rules:
+                                    - header:
+                                        name: ":method"
+                                        string_match: { exact: POST }
+                                    - or_rules:
+                                        rules:
+                                          - url_path:
+                                              path: { exact: "/restate/scope/${SOURCE}/call/turf.Signals/${SOURCE}/Post" }
+                                          - url_path:
+                                              path: { exact: "/restate/scope/${SOURCE}/call/turf.Signals/${SOURCE}/WatchSet" }
+                            principals:
+                              - and_ids:
+                                  ids:
+                                    # The token was verified by cluster-a's
+                                    # provider, so its issuer is that cluster.
+                                    - sourced_metadata:
+                                        metadata_matcher:
+                                          filter: envoy.filters.http.jwt_authn
+                                          path: [{ key: jwt_payload }, { key: iss }]
+                                          value: { string_match: { exact: "${JWT_ISSUER}" } }
+                                    # system:serviceaccount:<namespace>:<name>
+                                    - sourced_metadata:
+                                        metadata_matcher:
+                                          filter: envoy.filters.http.jwt_authn
+                                          path: [{ key: jwt_payload }, { key: sub }]
+                                          value: { string_match: { exact: "${WATCHER_SUBJECT}" } }
+                          # A second source, here fed by a watcher in a second
+                          # cluster: add a provider for that cluster to
+                          # jwt_authn (issuer, audience, keys) and list it in
+                          # the rule's requires as
+                          #   requires: { requires_any: { requirements:
+                          #     [{ provider_name: cluster-a }, { provider_name: cluster-b }] } }
+                          # then a policy like this one, with that cluster's
+                          # issuer, its watcher's subject and its source's paths.
+                          # source-b:
+                          #   permissions:
+                          #     - and_rules:
+                          #         rules:
+                          #           - header: { name: ":method", string_match: { exact: POST } }
+                          #           - or_rules:
+                          #               rules:
+                          #                 - url_path: { path: { exact: "/restate/scope/source-b/call/turf.Signals/source-b/Post" } }
+                          #                 - url_path: { path: { exact: "/restate/scope/source-b/call/turf.Signals/source-b/WatchSet" } }
+                          #   principals:
+                          #     - and_ids:
+                          #         ids:
+                          #           - sourced_metadata:
+                          #               metadata_matcher:
+                          #                 filter: envoy.filters.http.jwt_authn
+                          #                 path: [{ key: jwt_payload }, { key: iss }]
+                          #                 value: { string_match: { exact: "https://oidc.cluster-b.example.com" } }
+                          #           - sourced_metadata:
+                          #               metadata_matcher:
+                          #                 filter: envoy.filters.http.jwt_authn
+                          #                 path: [{ key: jwt_payload }, { key: sub }]
+                          #                 value: { string_match: { exact: "system:serviceaccount:turf-system:turf-watcher" } }
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+          # TLS on the listener, with the operator's certificate. Without it the
+          # listener is plain HTTP, which is only safe on a private hop.
+          # transport_socket:
+          #   name: envoy.transport_sockets.tls
+          #   typed_config:
+          #     "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+          #     common_tls_context:
+          #       tls_certificates:
+          #         - certificate_chain: { filename: /etc/envoy/tls/tls.crt }
+          #           private_key: { filename: /etc/envoy/tls/tls.key }
+  clusters:
+    # The Turf engine's ingress.
+    - name: engine
+      type: STRICT_DNS
+      connect_timeout: 5s
+      load_assignment:
+        cluster_name: engine
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: "${ENGINE_HOST}", port_value: ${ENGINE_PORT} }
+    # For remote_jwks: the issuer's key endpoint, over TLS.
+    # - name: jwks
+    #   type: STRICT_DNS
+    #   connect_timeout: 5s
+    #   load_assignment:
+    #     cluster_name: jwks
+    #     endpoints:
+    #       - lb_endpoints:
+    #           - endpoint:
+    #               address:
+    #                 socket_address: { address: oidc.example.com, port_value: 443 }
+    #   transport_socket:
+    #     name: envoy.transport_sockets.tls
+    #     typed_config:
+    #       "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+    #       sni: oidc.example.com

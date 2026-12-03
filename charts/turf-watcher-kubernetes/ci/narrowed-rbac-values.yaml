@@ -1,0 +1,31 @@
+# A narrowed ClusterRole, metrics with a ServiceMonitor, and a pinned digest.
+engine:
+  url: https://engine.example.com
+  scopes: false
+source: prod-east
+providers:
+  - hashicorp/kubernetes
+  - registry.terraform.io/hashicorp/kubernetes
+token:
+  audience: https://signals.example.com
+  expirationSeconds: 7200
+image:
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+rbac:
+  rules:
+    - apiGroups: [""]
+      resources: [configmaps, services]
+      verbs: [get, list, watch]
+    - apiGroups: [apps]
+      resources: [deployments]
+      verbs: [get, list, watch]
+metrics:
+  serviceMonitor:
+    enabled: true
+    labels:
+      release: prometheus
+extraArgs:
+  - --heartbeat=20s
+extraEnv:
+  - name: TURF_WATCHER_LOG_LEVEL
+    value: debug

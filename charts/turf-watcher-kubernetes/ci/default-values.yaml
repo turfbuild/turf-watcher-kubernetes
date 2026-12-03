@@ -1,0 +1,4 @@
+# The required values only; everything else at its default.
+engine:
+  url: https://engine.example.com
+source: prod-east

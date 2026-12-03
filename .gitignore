@@ -1,0 +1,6 @@
+# Binaries from make build.
+/bin/
+# The kubeconfig, filled proxy configuration and logs from make teste2e.
+/.e2e/
+# Chart packages and release files from a local release dry run.
+/dist/

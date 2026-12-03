@@ -1,0 +1,170 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash # -eo pipefail
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      # go vet, gofmt and golangci-lint (pinned in GNUmakefile).
+      - run: make lint
+      - run: go mod tidy -diff
+      - run: go mod verify
+
+  unit:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - run: make test
+
+  # The watcher against envtest's kube-apiserver and etcd. A suite counts only
+  # if its -v output has no SKIP lines.
+  envtest:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/kubebuilder-envtest
+          key: envtest-${{ runner.os }}-${{ hashFiles('GNUmakefile') }}
+      - run: make testint 2>&1 | tee testint.log
+      - name: No skipped tests
+        run: |
+          if grep -- '--- SKIP' testint.log; then
+            echo '::error::integration tests skipped, so the run does not count'
+            exit 1
+          fi
+
+  # helm lint, both ci/ values files rendered through kubeconform, and the
+  # schema's refusals.
+  chart:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          # renovate: datasource=github-releases depName=helm/helm
+          version: v4.3.0
+      - run: make chart
+
+  # Both images, every platform the release builds, not pushed.
+  image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: false
+          build-args: VERSION=0.0.0-ci
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: hack/fake-signals.Dockerfile
+          push: false
+
+  # The chart's watcher behind examples/envoy on a kind cluster, against the
+  # in-memory turf.Signals endpoint. The script fails on any failed check.
+  e2e:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          # renovate: datasource=github-releases depName=helm/helm
+          version: v4.3.0
+      # renovate: datasource=go depName=sigs.k8s.io/kind
+      - run: go install sigs.k8s.io/kind@v0.32.0
+      - run: make teste2e
+
+  # The release's build and packaging steps, unsigned and unpublished: the
+  # multi-platform image into a local OCI layout, and the chart packaged with
+  # that image's digest.
+  release-dry-run:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          provenance: false
+          sbom: false
+          outputs: type=oci,dest=${{ runner.temp }}/image.tar
+          build-args: VERSION=0.0.0-dryrun
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          # renovate: datasource=github-releases depName=helm/helm
+          version: v4.3.0
+      - env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          hack/release-chart.sh 0.0.0-dryrun "$DIGEST" dist
+          cat dist/SHA256SUMS
+          (cd dist && sha256sum --strict -c SHA256SUMS)
+          helm show values dist/turf-watcher-kubernetes-0.0.0-dryrun.tgz | grep -F "digest: \"$DIGEST\""
+          helm template x dist/turf-watcher-kubernetes-0.0.0-dryrun.tgz \
+            --set engine.url=https://engine.example.com --set source=prod-east \
+            | grep -F "turf-watcher-kubernetes:0.0.0-dryrun@$DIGEST"

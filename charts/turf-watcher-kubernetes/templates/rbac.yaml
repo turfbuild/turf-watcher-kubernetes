@@ -1,0 +1,26 @@
+{{- if .Values.rbac.create }}
+# Read-only: get, list and watch on what rbac.rules names, and nothing else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "turf-watcher.clusterName" . }}
+  labels:
+    {{- include "turf-watcher.labels" . | nindent 4 }}
+rules:
+  {{- toYaml .Values.rbac.rules | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "turf-watcher.clusterName" . }}
+  labels:
+    {{- include "turf-watcher.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "turf-watcher.clusterName" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "turf-watcher.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

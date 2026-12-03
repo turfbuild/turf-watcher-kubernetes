@@ -1,0 +1,20 @@
+Turf watcher for Kubernetes feeds drift source "{{ .Values.source }}" at
+{{ .Values.engine.url }}.
+
+It sends this service account token as its bearer token. Admit it at the
+proxy in front of the engine, to this source's Post and WatchSet paths only:
+
+  subject:  {{ include "turf-watcher.subject" . }}
+  audience: {{ include "turf-watcher.audience" . }}
+  issuer:   kubectl get --raw /.well-known/openid-configuration
+  keys:     kubectl get --raw /openid/v1/jwks
+
+Check that it is ready:
+
+  kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "turf-watcher.fullname" . }}
+  kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+
+The pod is not ready while the source is not registered at the engine or the
+proxy refuses the token. The reason is in its log:
+
+  kubectl -n {{ .Release.Namespace }} logs deployment/{{ include "turf-watcher.fullname" . }}

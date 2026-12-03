@@ -1,0 +1,99 @@
+# Turf watcher for Kubernetes.
+#
+# Two values are required: engine.url and source. The watcher runs as one
+# replica with a fixed security context; see templates/deployment.yaml.
+
+engine:
+  # Required. The URL the watcher posts to: the authenticating proxy in front
+  # of the Turf engine's ingress, http(s)://host[:port]. Use https unless the
+  # hop is private.
+  url: ""
+  # The engine's URL shape. true (the engine's default) posts to
+  # /restate/scope/<source>/call/turf.Signals/<source>/...; false posts to
+  # /turf.Signals/<source>/..., for an engine run with scopes off.
+  scopes: true
+
+# Required. The drift source this watcher feeds, as registered at the engine
+# (turf-engine drift source add <name>). Lower-case letters, digits and '-',
+# at most 36 characters.
+source: ""
+
+# The provider types to watch for, as the drift source is registered with them.
+# A bare hashicorp/kubernetes means registry.opentofu.org/hashicorp/kubernetes;
+# a state Terraform wrote names registry.terraform.io/hashicorp/kubernetes.
+providers:
+  - hashicorp/kubernetes
+
+# The projected service account token the watcher sends as its bearer token.
+# The proxy verifies it against this cluster's issuer and this audience.
+token:
+  # The token's audience. Empty takes engine.url.
+  audience: ""
+  # The token's lifetime. The kubelet replaces it before it expires, and the
+  # watcher reads the file on every request. At least 600.
+  expirationSeconds: 3600
+
+image:
+  repository: ghcr.io/turfbuild/turf-watcher-kubernetes
+  # Empty takes the chart's appVersion.
+  tag: ""
+  # When set (sha256:...), the image is pulled by digest. A released chart
+  # carries the digest of the image released with it.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+rbac:
+  # Create the ClusterRole and ClusterRoleBinding. With false, bind the service
+  # account yourself.
+  create: true
+  # What the watcher may read. It needs get, list and watch on every kind its
+  # watch set names, and nothing else. A kind it may not list is reported to
+  # the engine as uncovered, never as absent. Narrow this to the kinds your
+  # workspaces manage.
+  rules:
+    - apiGroups: ["*"]
+      resources: ["*"]
+      verbs: [get, list, watch]
+
+serviceAccount:
+  # Create the service account. With false, name an existing one below.
+  create: true
+  # Empty takes the release's full name.
+  name: ""
+  annotations: {}
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    memory: 256Mi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+podAnnotations: {}
+podLabels: {}
+priorityClassName: ""
+
+# Extra command-line flags, for tuning (turf-watcher-kubernetes --help), for
+# example --heartbeat=20s or --content-kinds=....
+extraArgs: []
+# Extra environment variables (TURF_WATCHER_*), in the container's env format.
+extraEnv: []
+
+metrics:
+  # Serve Prometheus metrics on port 8080 at /metrics, with a Service.
+  enabled: true
+  service:
+    port: 8080
+  serviceMonitor:
+    # Create a Prometheus Operator ServiceMonitor for the metrics Service.
+    enabled: false
+    interval: 30s
+    labels: {}
+
+nameOverride: ""
+fullnameOverride: ""
