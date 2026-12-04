@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" width="960" height="440" role="img" aria-labelledby="title desc">
+  <title id="title">Turf watcher for Kubernetes: how it fits</title>
+  <desc id="desc">Two clusters, west and east, each run a turf-watcher. Each watcher lists and watches the cluster's objects and sends signals, resyncs and heartbeats with its service account token to an authenticating proxy on the management plane. The proxy checks the token, strips it and forwards to turf.Signals on the Turf engine. The engine holds the drift sources west and east and a workspace whose provider configurations kubernetes.west and kubernetes.east are bound to them, and it confirms each signal with a read through the provider.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#334155"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #0f172a; font-size: 15px; }
+    .title { font-size: 16px; font-weight: 600; }
+    .strong { font-weight: 600; }
+    .note { font-size: 13px; fill: #475569; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; }
+    .edge { font-size: 14px; fill: #334155; }
+    .group { stroke: #94a3b8; stroke-width: 1.5; }
+    .box { fill: #ffffff; stroke: #334155; stroke-width: 1.5; }
+    .line { stroke: #334155; stroke-width: 2; fill: none; }
+    .dashed { stroke-dasharray: 6 5; }
+  </style>
+
+  <rect x="0" y="0" width="960" height="440" rx="14" fill="#ffffff"/>
+
+  <!-- cluster: west, drawn in full -->
+  <rect class="group" x="20" y="20" width="300" height="290" rx="10" fill="#eff6ff"/>
+  <text class="title" x="36" y="46">cluster: west</text>
+  <rect class="box" x="40" y="80" width="220" height="55" rx="8"/>
+  <text x="150" y="113" text-anchor="middle">Deployments, ConfigMaps, …</text>
+  <rect class="box" x="40" y="240" width="220" height="50" rx="8"/>
+  <text class="strong mono" x="150" y="270" text-anchor="middle">turf-watcher</text>
+  <line class="line dashed" x1="150" y1="240" x2="150" y2="138" marker-end="url(#arrow)"/>
+  <text class="edge" x="160" y="192">list / watch</text>
+
+  <!-- cluster: east, collapsed -->
+  <rect class="group" x="20" y="335" width="300" height="80" rx="10" fill="#eff6ff"/>
+  <text class="title" x="36" y="364">cluster: east</text>
+  <text class="note" x="36" y="390">its own turf-watcher, as in west</text>
+
+  <!-- management plane -->
+  <rect class="group" x="540" y="20" width="400" height="395" rx="10" fill="#f0fdf4"/>
+  <text class="title" x="556" y="46">management plane</text>
+
+  <rect class="box" x="560" y="62" width="360" height="128" rx="8"/>
+  <text class="strong" x="740" y="88" text-anchor="middle">Turf engine</text>
+  <text x="740" y="112" text-anchor="middle">drift sources: west, east</text>
+  <text class="note" x="740" y="140" text-anchor="middle">workspace</text>
+  <text class="mono" x="740" y="160" text-anchor="middle">kubernetes.west → west</text>
+  <text class="mono" x="740" y="179" text-anchor="middle">kubernetes.east → east</text>
+
+  <rect class="box" x="560" y="238" width="360" height="56" rx="8"/>
+  <text class="strong" x="740" y="262" text-anchor="middle">authenticating proxy</text>
+  <text class="note mono" x="740" y="282" text-anchor="middle">examples/envoy</text>
+
+  <line class="line" x1="740" y1="238" x2="740" y2="193" marker-end="url(#arrow)"/>
+  <text class="edge" x="750" y="220">turf.Signals, token stripped</text>
+
+  <!-- watchers to the proxy -->
+  <line class="line" x1="260" y1="265" x2="557" y2="265" marker-end="url(#arrow)"/>
+  <text class="edge" x="420" y="234" text-anchor="middle">signals, resyncs, heartbeats</text>
+  <text class="edge" x="420" y="254" text-anchor="middle">+ service account token</text>
+  <path class="line" d="M320,375 H740 V297" marker-end="url(#arrow)"/>
+  <text class="edge" x="430" y="366" text-anchor="middle">the same, from east</text>
+
+  <!-- confirming read -->
+  <line class="line dashed" x1="560" y1="107" x2="263" y2="107" marker-end="url(#arrow)"/>
+  <text class="edge" x="420" y="132" text-anchor="middle">confirming read</text>
+  <text class="edge" x="420" y="150" text-anchor="middle">through the provider</text>
+</svg>

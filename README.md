@@ -11,30 +11,7 @@ dials out: nothing connects to it but the kubelet's probes and a metrics scraper
 
 ## How it fits
 
-```mermaid
-flowchart LR
-  subgraph west["cluster: west"]
-    ww["turf-watcher"]
-    wo["Deployments, ConfigMaps, ..."]
-    ww -. "list / watch" .-> wo
-  end
-  subgraph east["cluster: east"]
-    ew["turf-watcher"]
-    eo["Deployments, ConfigMaps, ..."]
-    ew -. "list / watch" .-> eo
-  end
-  subgraph mgmt["management plane"]
-    proxy["authenticating proxy<br/>(examples/envoy)"]
-    engine["Turf engine<br/>drift sources: west, east"]
-    ws["workspace<br/>kubernetes.west → west<br/>kubernetes.east → east"]
-    proxy -- "turf.Signals<br/>(token stripped)" --> engine
-    engine --- ws
-  end
-  ww -- "signals, resyncs, heartbeats<br/>+ service account token" --> proxy
-  ew -- "signals, resyncs, heartbeats<br/>+ service account token" --> proxy
-  engine -. "confirming read<br/>through the provider" .-> wo
-  engine -. "confirming read<br/>through the provider" .-> eo
-```
+<p align="center"><img src="docs/architecture.svg" width="900" alt="Two clusters, west and east, each run a turf-watcher that sends signals, resyncs and heartbeats with its service account token to an authenticating proxy; the proxy strips the token and forwards to turf.Signals on the Turf engine, which holds the drift sources west and east and confirms each signal with a read through the provider."></p>
 
 One workspace on the management plane manages both clusters, through one provider
 configuration each:
