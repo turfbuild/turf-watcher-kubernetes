@@ -2,8 +2,8 @@ apiVersion: v2
 name: turf-watcher-kubernetes
 description: Turf watcher for Kubernetes. Watches the objects a Turf drift source names in this cluster and posts their changes to the Turf engine. Read-only; dials out only.
 type: application
-version: 0.1.0
-appVersion: "0.1.0"
+version: 0.2.0
+appVersion: "0.2.0"
 home: https://github.com/turfbuild/turf-watcher-kubernetes
 sources:
   - https://github.com/turfbuild/turf-watcher-kubernetes
