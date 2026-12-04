@@ -6,8 +6,7 @@ seconds when one changes. The engine confirms each change by reading the resourc
 its provider before it reports drift. The watcher only reads (get, list, watch), and it only
 dials out: nothing connects to it but the kubelet's probes and a metrics scraper.
 
-> The Turf engine serves the drift signals protocol as a preview. It answers the watcher's
-> requests only when it is started with `--preview-feed-ingress`.
+> The watcher needs a Turf engine that serves the drift signals protocol: Turf 1.6 or later.
 
 ## How it fits
 

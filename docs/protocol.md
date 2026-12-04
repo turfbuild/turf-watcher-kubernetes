@@ -3,8 +3,8 @@
 This is the HTTP contract between a watcher and the Turf engine. Turf watcher for Kubernetes
 is one client of it; anything that can make these two requests can be another.
 
-The engine serves the protocol as a preview: it answers these paths only when it is started
-with `--preview-feed-ingress`.
+The engine serves the protocol on its ingress, from Turf 1.6. What belongs in front of it is under
+[Authentication](#authentication).
 
 ## The model
 
