@@ -11,7 +11,7 @@ dials out: nothing connects to it but the kubelet's probes and a metrics scraper
 
 ## How it fits
 
-<p align="center"><img src="docs/architecture.svg" width="900" alt="Two clusters, west and east, each run a turf-watcher that sends signals, resyncs and heartbeats with its service account token to an authenticating proxy; the proxy strips the token and forwards to turf.Signals on the Turf engine, which holds the drift sources west and east and confirms each signal with a read through the provider."></p>
+<p align="center"><img src="docs/architecture.svg" width="900" alt="Two EKS clusters, prod-us-west-2 and prod-us-east-1, each run a turf-watcher that sends signals, resyncs and heartbeats with its service account token to an authenticating proxy; the proxy strips the token and forwards to turf.Signals on the Turf engine, which binds the workspace's kubernetes.west and kubernetes.east to the drift sources prod-us-west-2 and prod-us-east-1 and confirms each signal with a read through the provider."></p>
 
 One workspace on the management plane manages both clusters, through one provider
 configuration each:
@@ -41,13 +41,23 @@ resource "kubernetes_deployment_v1" "web_east" {
 1. An operator registers a **drift source** at the engine, one per cluster:
 
    ```sh
-   turf-engine drift source add west --provider hashicorp/kubernetes
-   turf-engine drift source add east --provider hashicorp/kubernetes
+   turf-engine drift source add prod-us-west-2 --provider hashicorp/kubernetes \
+     --description "EKS prod-us-west-2, account 111122223333"
+   turf-engine drift source add prod-us-east-1 --provider hashicorp/kubernetes \
+     --description "EKS prod-us-east-1, account 111122223333"
    ```
 
 2. A workspace **binds** each of its provider configurations to its cluster's source
-   (`kubernetes.west` to `west`, `kubernetes.east` to `east`). The objects a configuration
-   manages become its source's **watch set**.
+   (`kubernetes.west` to `prod-us-west-2`, `kubernetes.east` to `prod-us-east-1`). The
+   objects a configuration manages become its source's **watch set**. With the Turf MCP
+   server, that is one call to the `drift` tool:
+
+   ```json
+   { "enabled": true,
+     "sources": [ { "provider": "kubernetes.west", "source": "prod-us-west-2" },
+                  { "provider": "kubernetes.east", "source": "prod-us-east-1" } ] }
+   ```
+
 3. **The watcher feeds the source.** It long-polls the watch set, opens an informer per
    kind and namespace the set names, and posts what it sees as CloudEvents: a signal per
    change, a resync of its whole view when it may have missed events, and a heartbeat
@@ -62,7 +72,7 @@ The wire contract is in [`docs/protocol.md`](docs/protocol.md).
 helm install turf-watcher oci://ghcr.io/turfbuild/charts/turf-watcher-kubernetes \
   --namespace turf-system --create-namespace \
   --set engine.url=https://signals.example.com \
-  --set source=east \
+  --set source=prod-us-east-1 \
   --set token.audience=https://signals.example.com
 ```
 
