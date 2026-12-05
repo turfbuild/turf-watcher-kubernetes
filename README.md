@@ -10,32 +10,35 @@ dials out: nothing connects to it but the kubelet's probes and a metrics scraper
 
 ## How it fits
 
-<p align="center"><img src="docs/architecture.svg" width="900" alt="Two EKS clusters, prod-us-west-2 and prod-us-east-1, each run a turf-watcher that sends signals, resyncs and heartbeats with its service account token to an authenticating proxy; the proxy strips the token and forwards to turf.Signals on the Turf engine, which binds the workspace's kubernetes.west and kubernetes.east to the drift sources prod-us-west-2 and prod-us-east-1 and confirms each signal with a read through the provider."></p>
+<p align="center"><img src="docs/architecture.svg" width="900" alt="Two EKS clusters, prod-us-west-2 and prod-us-east-1, each run a turf-watcher that sends signals, resyncs and heartbeats with its service account token to an authenticating proxy; the proxy strips the token and forwards to turf.Signals on the Turf engine, which binds the workspace's two kubernetes provider instances, west and east, to the drift sources prod-us-west-2 and prod-us-east-1 and confirms each signal with a read through the provider."></p>
 
-One workspace on the management plane manages both clusters, through one provider
-configuration each:
+One workspace on the management plane manages both clusters, through one `provider` block
+with an instance for each:
 
 ```hcl
-provider "kubernetes" {
-  alias       = "west"
-  config_path = "~/.kube/west"
+variable "clusters" {
+  type    = map(object({ config_path = string }))
+  default = {
+    west = { config_path = "~/.kube/west" }
+    east = { config_path = "~/.kube/east" }
+  }
 }
 
 provider "kubernetes" {
-  alias       = "east"
-  config_path = "~/.kube/east"
+  alias       = "cluster"
+  for_each    = var.clusters
+  config_path = each.value.config_path
 }
 
-resource "kubernetes_deployment_v1" "web_west" {
-  provider = kubernetes.west
-  # ...
-}
-
-resource "kubernetes_deployment_v1" "web_east" {
-  provider = kubernetes.east
+resource "kubernetes_deployment_v1" "web" {
+  for_each = var.clusters
+  provider = kubernetes.cluster[each.key]
   # ...
 }
 ```
+
+`for_each` on a `provider` block needs Turf 1.7 or later. On an earlier release, write one
+aliased block per cluster (`west`, `east`) and bind `kubernetes.west` and `kubernetes.east`.
 
 1. An operator registers a **drift source** at the engine, one per cluster:
 
@@ -46,15 +49,16 @@ resource "kubernetes_deployment_v1" "web_east" {
      --description "EKS prod-us-east-1, account 111122223333"
    ```
 
-2. A workspace **binds** each of its provider configurations to its cluster's source
-   (`kubernetes.west` to `prod-us-west-2`, `kubernetes.east` to `prod-us-east-1`). The
-   objects a configuration manages become its source's **watch set**. With the Turf MCP
-   server, that is one call to the `drift` tool:
+2. A workspace **binds** each of its provider instances to its cluster's source
+   (`kubernetes.cluster["west"]` to `prod-us-west-2`, `kubernetes.cluster["east"]` to
+   `prod-us-east-1`). One source binds to one provider instance, so the block's two
+   instances each need their own. The objects an instance manages become its source's
+   **watch set**. With the Turf MCP server, that is one call to the `drift` tool:
 
    ```json
    { "enabled": true,
-     "sources": [ { "provider": "kubernetes.west", "source": "prod-us-west-2" },
-                  { "provider": "kubernetes.east", "source": "prod-us-east-1" } ] }
+     "sources": [ { "provider": "kubernetes.cluster[\"west\"]", "source": "prod-us-west-2" },
+                  { "provider": "kubernetes.cluster[\"east\"]", "source": "prod-us-east-1" } ] }
    ```
 
 3. **The watcher feeds the source.** It long-polls the watch set, opens an informer per

@@ -15,8 +15,11 @@ The engine serves the protocol on its ingress, from Turf 1.6. What belongs in fr
   turf-engine drift source add prod-east --provider hashicorp/kubernetes
   ```
 
-- **A workspace binds** one of its provider configurations to a source. From then on, the
-  resources that configuration manages are what the source is asked to watch.
+- **A workspace binds** one of its provider configurations to a source, or, from Turf 1.7,
+  one instance of a `provider` block with `for_each` (`kubernetes.cluster["east"]`). Each
+  instance binds a source of its own, because a source's events name a provider type and
+  nothing else. From then on, the resources that configuration or instance manages are what
+  the source is asked to watch.
 - **A watcher feeds one source.** It reads the source's watch set, watches those objects, and
   posts what it sees. It never names a workspace: the engine routes each event to the
   workspaces that manage the object.
@@ -38,10 +41,11 @@ how it was started.
 
 ## Provider types
 
-A watcher names a **provider type**, never a provider configuration: `hashicorp/kubernetes`,
-or in full `registry.opentofu.org/hashicorp/kubernetes`. A short address gets the default
-registry host. State written by Terraform names `registry.terraform.io`, which is a different
-type; a source that serves such workspaces is registered with that address in full.
+A watcher names a **provider type**, never a provider configuration or an instance of one:
+`hashicorp/kubernetes`, or in full `registry.opentofu.org/hashicorp/kubernetes`. A short
+address gets the default registry host. State written by Terraform names
+`registry.terraform.io`, which is a different type; a source that serves such workspaces is
+registered with that address in full.
 
 The watch set's answer carries the type in its canonical spelling. A watcher sends that
 string back in every event.
