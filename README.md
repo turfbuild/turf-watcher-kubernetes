@@ -284,7 +284,7 @@ The release workflow signs the image and the chart with keyless cosign, and atte
 build provenance (and the image's SBOM) with GitHub attestations:
 
 ```sh
-v=0.1.0
+v=0.2.0
 cosign verify ghcr.io/turfbuild/turf-watcher-kubernetes:$v \
   --certificate-identity "https://github.com/turfbuild/turf-watcher-kubernetes/.github/workflows/release.yml@refs/tags/v$v" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
