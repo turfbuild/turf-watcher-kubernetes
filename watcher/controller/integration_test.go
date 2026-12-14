@@ -42,10 +42,11 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"github.com/turfbuild/turf-watcher-kubernetes/watcher"
+	"github.com/turfbuild/turf-watcher-go/feed"
+	"github.com/turfbuild/turf-watcher-go/signals"
+	"github.com/turfbuild/turf-watcher-go/signalstest"
+	"github.com/turfbuild/turf-watcher-go/watcher"
 	"github.com/turfbuild/turf-watcher-kubernetes/watcher/controller"
-	"github.com/turfbuild/turf-watcher-kubernetes/watcher/signals"
-	"github.com/turfbuild/turf-watcher-kubernetes/watcher/signalstest"
 )
 
 const (
@@ -214,8 +215,9 @@ func startWatcher(t *testing.T, cfg *rest.Config, eng *signalstest.Server) *itWa
 		t.Fatal(err)
 	}
 	c, err := controller.New(controller.Config{
-		Provider: itProvider, CoalesceWindow: 500 * time.Millisecond,
-		RelistSettle: time.Second, HeartbeatInterval: time.Second, Logger: log,
+		Feed: feed.Config{Provider: itProvider, Source: itSource, CoalesceWindow: 500 * time.Millisecond,
+			HeartbeatInterval: time.Second, Logger: log},
+		RelistSettle: time.Second,
 	}, client, controller.Clients{Dynamic: dyn, Metadata: md, Mapper: mapper})
 	if err != nil {
 		t.Fatal(err)

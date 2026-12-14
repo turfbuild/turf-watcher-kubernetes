@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -15,7 +16,8 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/tools/cache"
 
-	"github.com/turfbuild/turf-watcher-kubernetes/watcher"
+	"github.com/turfbuild/turf-watcher-go/feed"
+	"github.com/turfbuild/turf-watcher-go/watcher"
 )
 
 // informerKey is one informer: a kind, at the version the identities name,
@@ -42,7 +44,7 @@ const (
 	present
 )
 
-// target is the controller's record of one watched object: what the engine
+// target is the input's record of one watched object: what the engine
 // calls it (every identity JSON naming it; normally one) and the last
 // observation, from which the next event is classified.
 type target struct {
@@ -71,7 +73,7 @@ type informerRun struct {
 	cancel  context.CancelFunc
 	reg     cache.ResourceEventHandlerRegistration
 
-	// Guarded by Controller.mu.
+	// Guarded by input.mu.
 	seen    map[string]bool // names observed since the run started
 	synced  bool
 	lists   int    // successful lists; every one after the first is a relist
@@ -79,7 +81,7 @@ type informerRun struct {
 	gone    bool   // that failure was 404: the kind is no longer served
 }
 
-// mapResult is a kind's resolution, taken outside the controller's lock
+// mapResult is a kind's resolution, taken outside the input's lock
 // because it may cost a discovery round trip.
 type mapResult struct {
 	mapping   *meta.RESTMapping
@@ -87,64 +89,11 @@ type mapResult struct {
 	err       error
 }
 
-// apply installs a watch set: it resolves the kinds, reconciles the
-// informers, and arranges a resync once they have synced. A version that
-// moved also queues again any signals held while a workspace was building its
-// identity table.
-func (c *Controller) apply(ws watcher.WatchSet) {
-	c.mu.Lock()
-	moved := !c.haveSet || ws.Version != c.version
-	var held []watcher.Signal
-	if moved {
-		held, c.held = c.held, nil
-	}
-	if ws.Provider != "" && ws.Provider != c.wire {
-		c.log.Info("posting the provider type as the engine spells it", "engine", ws.Provider)
-		c.wire = ws.Provider
-	}
-	c.metrics.watchSet(c.cfg.Provider, ws.Version, len(ws.Items))
-	if c.haveSet && sameIdentities(c.items, ws.Items) {
-		// The version moved for something this provider type does not see
-		// (the version is the source's, not the type's): nothing to watch
-		// differently, so no resync either.
-		c.version, c.items = ws.Version, ws.Items
-		c.mu.Unlock()
-		c.requeue(held)
-		c.log.Debug("watch set version moved with the same identities", "version", ws.Version)
-		return
-	}
-	first := !c.haveSet
-	c.mu.Unlock()
-	c.requeue(held)
-	mappings := c.resolve(ws.Items)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.haveSet, c.version, c.items = true, ws.Version, ws.Items
-	c.rebuildLocked(mappings)
-	c.log.Info("watch set applied", "version", ws.Version, "items", len(ws.Items), "informers", len(c.informers))
-	c.syncWait = ws.Version
-	reason := fmt.Sprintf("watch set version %d", ws.Version)
-	if first {
-		reason = "startup: " + reason
-	}
-	go c.awaitSynced(ws.Version, reason)
-}
-
-// requeue queues held signals again.
-func (c *Controller) requeue(held []watcher.Signal) {
-	if len(held) == 0 {
-		return
-	}
-	c.log.Info("the watch set moved; sending again the signals held while the engine was building", "signals", len(held))
-	c.q.putBack(held)
-	c.q.poke()
-}
-
 // reresolve looks every kind up afresh (one not served before may be now)
 // and reconciles the informers against the same watch set. An informer it
 // starts is reported uncovered until it syncs, so a resync follows once it
-// has.
-func (c *Controller) reresolve() {
+// has. The feed calls it through Resync, never during an Apply.
+func (c *input) reresolve() {
 	c.mu.Lock()
 	items, version := c.items, c.version
 	c.mu.Unlock()
@@ -152,19 +101,16 @@ func (c *Controller) reresolve() {
 	mappings := c.resolve(items)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.version != version {
-		return // a newer watch set was applied meanwhile, with fresh mappings
-	}
 	if c.rebuildLocked(mappings) > 0 && c.syncWait == 0 {
 		c.syncWait = version
-		go c.awaitSynced(version, "periodic: informers started for kinds served again")
+		go c.awaitSynced(version, feed.Reason{Cause: feed.Periodic, Detail: "informers started for kinds served again"})
 	}
 }
 
-func (c *Controller) resolve(items []watcher.WatchItem) map[schema.GroupVersionKind]mapResult {
+func (c *input) resolve(items []watcher.WatchItem) map[schema.GroupVersionKind]mapResult {
 	out := map[schema.GroupVersionKind]mapResult{}
 	for _, it := range items {
-		id, err := watcher.ParseIdentity(it.IdentityJSON)
+		id, err := ParseIdentity(it.IdentityJSON)
 		if err != nil {
 			continue
 		}
@@ -187,14 +133,14 @@ func (c *Controller) resolve(items []watcher.WatchItem) map[schema.GroupVersionK
 
 // rebuildLocked reconciles the targets and informers with c.items, and
 // reports how many informers it started.
-func (c *Controller) rebuildLocked(mappings map[schema.GroupVersionKind]mapResult) int {
+func (c *input) rebuildLocked(mappings map[schema.GroupVersionKind]mapResult) int {
 	parsed := make([]parsedItem, len(c.items))
 	desired := map[informerKey]map[string]bool{}
 	resources := map[informerKey]schema.GroupVersionResource{}
 	targets := map[objKey]*target{}
 	for i, it := range c.items {
 		p := parsedItem{json: it.IdentityJSON}
-		id, err := watcher.ParseIdentity(it.IdentityJSON)
+		id, err := ParseIdentity(it.IdentityJSON)
 		if err != nil {
 			p.uncovered = "identity does not parse: " + err.Error()
 			parsed[i] = p
@@ -255,7 +201,7 @@ func (c *Controller) rebuildLocked(mappings map[schema.GroupVersionKind]mapResul
 			started++
 		}
 	}
-	c.metrics.informersRunning(c.cfg.Provider, len(c.informers))
+	c.informing.Set(float64(len(c.informers)))
 	return started
 }
 
@@ -264,7 +210,7 @@ func (c *Controller) rebuildLocked(mappings map[schema.GroupVersionKind]mapResul
 // by field selector; with several, the informer filters every list and event
 // before it stores anything, so its cache holds the watched objects and no
 // others.
-func (c *Controller) startLocked(k informerKey, names map[string]bool, gvr schema.GroupVersionResource) {
+func (c *input) startLocked(k informerKey, names map[string]bool, gvr schema.GroupVersionResource) {
 	ctx, cancel := context.WithCancel(c.ctx)
 	run := &informerRun{
 		key: k, names: names, gvr: gvr, content: c.content[k.GVK.GroupKind()],
@@ -301,7 +247,7 @@ type noWatchList struct{ *cache.ListWatch }
 
 func (noWatchList) IsWatchListSemanticsUnSupported() bool { return true }
 
-func (c *Controller) listWatch(run *informerRun) cache.ListerWatcher {
+func (c *input) listWatch(run *informerRun) cache.ListerWatcher {
 	sel := func(o *metav1.ListOptions) {
 		if len(run.names) == 1 {
 			for n := range run.names {
@@ -371,7 +317,7 @@ func (c *Controller) listWatch(run *informerRun) cache.ListerWatcher {
 // relist after the watch broke or expired, while the watcher may have been blind:
 // it asks for a resync, after a settle so that the relist's own differences
 // reach the queue as signals first.
-func (c *Controller) listed(run *informerRun) {
+func (c *input) listed(run *informerRun) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.informers[run.key] != run {
@@ -381,8 +327,8 @@ func (c *Controller) listed(run *informerRun) {
 	recovered := run.listErr != ""
 	run.listErr, run.gone = "", false
 	if run.lists > 1 || recovered {
-		reason := "relist " + run.key.String()
-		time.AfterFunc(c.cfg.RelistSettle, func() { c.q.requestResync(reason) })
+		reason := feed.Reason{Cause: feed.Relist, Detail: run.key.String()}
+		time.AfterFunc(c.cfg.RelistSettle, func() { c.sink.RequestResync(reason) })
 	}
 }
 
@@ -391,7 +337,7 @@ func (c *Controller) listed(run *informerRun) {
 // retries by itself. The error is the API server's status message and carries
 // no object. A 401 needs nothing here: the reflector's retry is the request
 // after which an exec credential plugin refreshes its token.
-func (c *Controller) listFailed(run *informerRun, err error) {
+func (c *input) listFailed(run *informerRun, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.informers[run.key] != run {
@@ -411,13 +357,13 @@ func (c *Controller) listFailed(run *informerRun, err error) {
 	run.listErr, run.gone = msg, gone
 	if first {
 		c.log.Warn("cannot list a watched kind; retrying", "informer", run.key.String(), "err", err)
-		c.q.requestResync("list failed " + run.key.String())
+		c.sink.RequestResync(feed.Reason{Cause: feed.ListFailed, Detail: run.key.String()})
 	}
 }
 
 // awaitRunSynced waits for a run's handler to have seen its initial list,
 // then settles every target the list did not contain.
-func (c *Controller) awaitRunSynced(ctx context.Context, run *informerRun) {
+func (c *input) awaitRunSynced(ctx context.Context, run *informerRun) {
 	if !cache.WaitForCacheSync(ctx.Done(), run.reg.HasSynced) {
 		return
 	}
@@ -444,7 +390,7 @@ func (c *Controller) awaitRunSynced(ctx context.Context, run *informerRun) {
 
 // awaitSynced asks for the watch set's resync once every informer has synced
 // or is failing to list, or at SyncTimeout, whichever is first.
-func (c *Controller) awaitSynced(version int64, reason string) {
+func (c *input) awaitSynced(version int64, reason feed.Reason) {
 	deadline := time.Now().Add(c.cfg.SyncTimeout)
 	for {
 		c.mu.Lock()
@@ -462,7 +408,7 @@ func (c *Controller) awaitSynced(version int64, reason string) {
 		if done || time.Now().After(deadline) {
 			c.syncWait = 0
 			c.mu.Unlock()
-			c.q.requestResync(reason)
+			c.sink.RequestResync(reason)
 			return
 		}
 		c.mu.Unlock()
@@ -470,7 +416,7 @@ func (c *Controller) awaitSynced(version int64, reason string) {
 	}
 }
 
-func (c *Controller) onUpsert(run *informerRun, o any) {
+func (c *input) onUpsert(run *informerRun, o any) {
 	s, ok := o.(*snapshot)
 	if !ok {
 		return
@@ -501,7 +447,7 @@ func (c *Controller) onUpsert(run *informerRun, o any) {
 	}
 }
 
-func (c *Controller) onDelete(run *informerRun, o any) {
+func (c *input) onDelete(run *informerRun, o any) {
 	rv := ""
 	s, ok := o.(*snapshot)
 	if ok {
@@ -533,12 +479,12 @@ func (c *Controller) onDelete(run *informerRun, o any) {
 	}
 }
 
-func (c *Controller) emitLocked(t *target, kinds []watcher.ChangeKind, managers []string, rv string) {
+func (c *input) emitLocked(t *target, kinds []watcher.ChangeKind, managers []string, rv string) {
 	now := time.Now()
 	for _, id := range t.ids {
-		c.q.add(watcher.Signal{
+		c.sink.Signal(watcher.Signal{
 			IdentityJSON:    id,
-			Kinds:           unionKinds(nil, kinds),
+			Kinds:           slices.Sorted(slices.Values(kinds)),
 			ResourceVersion: rv,
 			Managers:        managers,
 			Echo:            isEcho(managers, c.own),
@@ -548,13 +494,10 @@ func (c *Controller) emitLocked(t *target, kinds []watcher.ChangeKind, managers 
 }
 
 // resyncItems reports every watch set item as the watcher sees it now, in the
-// watch set's order. ok is false before the first watch set.
-func (c *Controller) resyncItems() ([]watcher.ResyncItem, bool) {
+// watch set's order.
+func (c *input) resyncItems() []watcher.ResyncItem {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.haveSet {
-		return nil, false
-	}
 	out := make([]watcher.ResyncItem, 0, len(c.parsed))
 	for _, p := range c.parsed {
 		it := watcher.ResyncItem{IdentityJSON: p.json}
@@ -580,22 +523,7 @@ func (c *Controller) resyncItems() ([]watcher.ResyncItem, bool) {
 		}
 		out = append(out, it)
 	}
-	return out, true
-}
-
-// sameIdentities says whether two watch sets name the same identities in the
-// same order (the engine sorts them). Resource versions are not compared:
-// they are the engine's last-seen values and move without the set moving.
-func sameIdentities(a, b []watcher.WatchItem) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i].IdentityJSON != b[i].IdentityJSON {
-			return false
-		}
-	}
-	return true
+	return out
 }
 
 func sameSet(a, b map[string]bool) bool {

@@ -25,9 +25,10 @@ import (
 	metadatafake "k8s.io/client-go/metadata/fake"
 	clienttesting "k8s.io/client-go/testing"
 
-	"github.com/turfbuild/turf-watcher-kubernetes/watcher"
-	"github.com/turfbuild/turf-watcher-kubernetes/watcher/signals"
-	"github.com/turfbuild/turf-watcher-kubernetes/watcher/signalstest"
+	"github.com/turfbuild/turf-watcher-go/feed"
+	"github.com/turfbuild/turf-watcher-go/signals"
+	"github.com/turfbuild/turf-watcher-go/signalstest"
+	"github.com/turfbuild/turf-watcher-go/watcher"
 )
 
 const (
@@ -106,18 +107,18 @@ func newHarnessLimits(t *testing.T, cfg Config, limits signals.Limits, mdObjs []
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Provider = provider
-	cfg.CoalesceWindow, cfg.RelistSettle = 20*time.Millisecond, 50*time.Millisecond
-	cfg.MinBackoff, cfg.MaxBackoff = 10*time.Millisecond, 50*time.Millisecond
+	cfg.Feed.Provider, cfg.Feed.Source = provider, source
+	cfg.Feed.CoalesceWindow, cfg.RelistSettle = 20*time.Millisecond, 50*time.Millisecond
+	cfg.Feed.MinBackoff, cfg.Feed.MaxBackoff = 10*time.Millisecond, 50*time.Millisecond
 	if cfg.SyncTimeout == 0 {
 		cfg.SyncTimeout = 3 * time.Second
 	}
-	if cfg.HeartbeatInterval == 0 {
-		cfg.HeartbeatInterval = time.Hour
+	if cfg.Feed.HeartbeatInterval == 0 {
+		cfg.Feed.HeartbeatInterval = time.Hour
 	}
-	cfg.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	cfg.Feed.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	if testing.Verbose() {
-		cfg.Logger = slog.New(slog.NewTextHandler(&testWriter{t}, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		cfg.Feed.Logger = slog.New(slog.NewTextHandler(&testWriter{t}, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	}
 	c, err := New(cfg, eng, Clients{Dynamic: h.dyn, Metadata: h.md, Mapper: h.mapper})
 	if err != nil {
@@ -392,8 +393,7 @@ func TestUnservedKind(t *testing.T) {
 
 	h.mapper.serve(widgetGVK, meta.RESTScopeRoot)
 	n := len(h.eng.Resyncs())
-	h.c.reresolve()
-	h.c.q.requestResync("test")
+	h.c.feed.RequestResync(feed.Reason{Cause: feed.Periodic})
 	items = h.awaitResync(n, func(it []watcher.ResyncItem) bool { return it[0].ResourceVersion == "8" })
 	if items[0].Absent || items[0].Uncovered {
 		t.Errorf("served widget = %+v", items[0])
@@ -414,10 +414,10 @@ func TestWatchSetAdjustsInformers(t *testing.T) {
 	idb1, idj := idJSON("apps/v1", "Deployment", "b", "b1"), idJSON("batch/v1", "Job", "a", "j")
 
 	runs := func() map[string]*informerRun {
-		h.c.mu.Lock()
-		defer h.c.mu.Unlock()
+		h.c.in.mu.Lock()
+		defer h.c.in.mu.Unlock()
 		out := map[string]*informerRun{}
-		for k, r := range h.c.informers {
+		for k, r := range h.c.in.informers {
 			out[k.String()] = r
 		}
 		return out
@@ -519,7 +519,7 @@ func TestForbiddenIsUncovered(t *testing.T) {
 // While the engine is down signals queue; past the outage window they are
 // dropped, and a resync goes out when it is back.
 func TestEngineOutageFallsBackToResync(t *testing.T) {
-	h := newHarness(t, Config{OutageResync: 200 * time.Millisecond}, []runtime.Object{pom("apps/v1", "Deployment", "app", "web", "1", 1, nil)})
+	h := newHarness(t, Config{Feed: feed.Config{OutageResync: 200 * time.Millisecond}}, []runtime.Object{pom("apps/v1", "Deployment", "app", "web", "1", 1, nil)})
 	id := idJSON("apps/v1", "Deployment", "app", "web")
 	h.eng.SetWatchSet(provider, id)
 	h.awaitResync(0, allCovered)
@@ -538,7 +538,7 @@ func TestEngineOutageFallsBackToResync(t *testing.T) {
 
 // Heartbeats flow on their interval.
 func TestHeartbeat(t *testing.T) {
-	h := newHarness(t, Config{HeartbeatInterval: 30 * time.Millisecond}, nil)
+	h := newHarness(t, Config{Feed: feed.Config{HeartbeatInterval: 30 * time.Millisecond}}, nil)
 	if !h.eng.Await(2*time.Second, func() bool { return h.eng.Heartbeats() >= 3 }) {
 		t.Errorf("heartbeats = %d", h.eng.Heartbeats())
 	}
@@ -553,7 +553,7 @@ func TestOverflowResyncs(t *testing.T) {
 		objs = append(objs, pom("apps/v1", "Deployment", "app", name, "1", 1, nil))
 		ids = append(ids, idJSON("apps/v1", "Deployment", "app", name))
 	}
-	h := newHarness(t, Config{MaxPending: 2}, objs)
+	h := newHarness(t, Config{Feed: feed.Config{MaxPending: 2}}, objs)
 	h.eng.SetWatchSet(provider, ids...)
 	h.awaitResync(0, allCovered)
 	h.awaitWatches(&h.md.Fake, deployGVR, "app", 1)
@@ -600,7 +600,7 @@ func TestUnbuiltWatchSetIsPolled(t *testing.T) {
 // A heartbeat's answer carrying another watch set version than the one held
 // cuts a long poll whose wake-up was lost.
 func TestHeartbeatRefetchesAStaleWatchSet(t *testing.T) {
-	h := newHarness(t, Config{HeartbeatInterval: 50 * time.Millisecond},
+	h := newHarness(t, Config{Feed: feed.Config{HeartbeatInterval: 50 * time.Millisecond}},
 		[]runtime.Object{pom("apps/v1", "Deployment", "app", "a", "1", 1, nil), pom("apps/v1", "Deployment", "app", "b", "1", 1, nil)})
 	ida, idb := idJSON("apps/v1", "Deployment", "app", "a"), idJSON("apps/v1", "Deployment", "app", "b")
 	h.eng.SetWatchSet(provider, ida)
@@ -776,7 +776,7 @@ func TestUnauthorizedIsNotReady(t *testing.T) {
 
 // A long poll answered as capped waits CappedWait before asking again.
 func TestCappedLongPollWaits(t *testing.T) {
-	h := newHarness(t, Config{CappedWait: 300 * time.Millisecond}, nil)
+	h := newHarness(t, Config{Feed: feed.Config{CappedWait: 300 * time.Millisecond}}, nil)
 	h.eng.SetWatchSet(provider, idJSON("batch/v1", "Job", "app", "j"))
 	h.awaitResync(0, func([]watcher.ResyncItem) bool { return true })
 	h.eng.SetCapped(true)
@@ -790,7 +790,7 @@ func TestCappedLongPollWaits(t *testing.T) {
 // Before any watch set, events name the provider as configured; the readiness
 // probe waits for the first one.
 func TestNotReadyBeforeTheWatchSet(t *testing.T) {
-	h := newHarness(t, Config{HeartbeatInterval: 30 * time.Millisecond}, nil)
+	h := newHarness(t, Config{Feed: feed.Config{HeartbeatInterval: 30 * time.Millisecond}}, nil)
 	h.eng.SetUnbuilt(provider)
 	if !h.eng.Await(2*time.Second, func() bool { return h.eng.Heartbeats() > 0 }) {
 		t.Fatal("no heartbeat")
@@ -822,8 +822,8 @@ func TestTwoProviderTypes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c2, err := New(Config{Provider: other, CoalesceWindow: 20 * time.Millisecond, HeartbeatInterval: time.Hour,
-		MinBackoff: 10 * time.Millisecond, MaxBackoff: 50 * time.Millisecond, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))},
+	c2, err := New(Config{Feed: feed.Config{Provider: other, Source: source, CoalesceWindow: 20 * time.Millisecond, HeartbeatInterval: time.Hour,
+		MinBackoff: 10 * time.Millisecond, MaxBackoff: 50 * time.Millisecond, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}},
 		eng, Clients{Dynamic: h.dyn, Metadata: h.md, Mapper: h.mapper})
 	if err != nil {
 		t.Fatal(err)
