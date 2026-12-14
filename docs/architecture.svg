@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" width="960" height="440" role="img" aria-labelledby="title desc">
   <title id="title">Turf watcher for Kubernetes: how it fits</title>
-  <desc id="desc">Two EKS clusters, prod-us-west-2 and prod-us-east-1, each run a turf-watcher. Each watcher lists and watches the cluster's objects and sends signals, resyncs and heartbeats with its service account token to an authenticating proxy on the management plane. The proxy checks the token, strips it and forwards to turf.Signals on the Turf engine. The engine holds a workspace whose provider configurations kubernetes.west and kubernetes.east are bound to the drift sources prod-us-west-2 and prod-us-east-1, and it confirms each signal with a read through the provider.</desc>
+  <desc id="desc">Two EKS clusters, prod-us-west-2 and prod-us-east-1, each run a turf-watcher. Each watcher lists and watches the cluster's objects and sends signals, resyncs and heartbeats with its service account token to an authenticating proxy on the management plane. The proxy checks the token, strips it and forwards to turf.Signals on the Turf engine. The engine holds a workspace whose provider instances kubernetes.cluster["west"] and kubernetes.cluster["east"] are bound to the drift sources prod-us-west-2 and prod-us-east-1, and it confirms each signal with a read through the provider.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="#334155"/>
@@ -12,6 +12,7 @@
     .strong { font-weight: 600; }
     .note { font-size: 13px; fill: #475569; }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; }
+    .binding { font-size: 12px; }
     .edge { font-size: 14px; fill: #334155; }
     .group { stroke: #94a3b8; stroke-width: 1.5; }
     .box { fill: #ffffff; stroke: #334155; stroke-width: 1.5; }
@@ -43,8 +44,8 @@
   <rect class="box" x="560" y="62" width="360" height="128" rx="8"/>
   <text class="strong" x="740" y="88" text-anchor="middle">Turf engine</text>
   <text class="note" x="740" y="124" text-anchor="middle">workspace bindings to drift sources</text>
-  <text class="mono" x="740" y="150" text-anchor="middle">kubernetes.west → prod-us-west-2</text>
-  <text class="mono" x="740" y="172" text-anchor="middle">kubernetes.east → prod-us-east-1</text>
+  <text class="mono binding" x="740" y="150" text-anchor="middle">kubernetes.cluster["west"] → prod-us-west-2</text>
+  <text class="mono binding" x="740" y="172" text-anchor="middle">kubernetes.cluster["east"] → prod-us-east-1</text>
 
   <rect class="box" x="560" y="238" width="360" height="56" rx="8"/>
   <text class="strong" x="740" y="262" text-anchor="middle">authenticating proxy</text>
