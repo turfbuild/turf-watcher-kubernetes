@@ -67,7 +67,7 @@ aliased block per cluster (`west`, `east`) and bind `kubernetes.west` and `kuber
    every 30 seconds. It never names a workspace; the engine routes each event to the
    workspaces that manage the object.
 
-The wire contract is in [`docs/protocol.md`](docs/protocol.md).
+The wire contract is the [drift signals protocol](https://github.com/turfbuild/turf-watcher-go/blob/main/docs/protocol.md).
 
 ## Install
 
@@ -200,7 +200,8 @@ the few the watch set names.
 ### Field managers
 
 `echo` is set when every field manager that wrote is one of `--own-managers`, by default
-the two that `hashicorp/kubernetes` writes as:
+the two that `hashicorp/kubernetes` writes as. A signal that merges several changes is an echo
+only if each of them was.
 
 | Resource | Field manager | Operation |
 |---|---|---|
@@ -264,7 +265,8 @@ pass the rest with `extraArgs` or `extraEnv`.
 
 ## Metrics
 
-On `--metrics-address`, at `/metrics`, labelled by provider type:
+On `--metrics-address`, at `/metrics`. Every one has a `provider` label, the provider type,
+and a `source` label, the drift source:
 
 | Metric | |
 |---|---|
@@ -306,10 +308,14 @@ make image     # the image, for the local platform
 make teste2e   # the chart behind examples/envoy on a kind cluster (docker, kind, kubectl, helm, jq, envsubst)
 ```
 
-`make teste2e` runs the watcher from the chart against `fake-signals`, an in-memory
-stand-in for the engine's endpoint, behind the Envoy example, and checks resyncs, signals,
-heartbeats, the proxy's answers, narrowed RBAC, watch set changes and readiness. `KEEP=1`
-keeps the cluster.
+The parts every Turf watcher shares, such as the engine client, the queue and delivery, come
+from [turf-watcher-go](https://github.com/turfbuild/turf-watcher-go). This repository has the
+Kubernetes half.
+
+`make teste2e` runs the watcher from the chart against that library's `fake-signals`, an
+in-memory stand-in for the engine's endpoint, behind the Envoy example, and checks resyncs,
+signals, heartbeats, the proxy's answers, narrowed RBAC, watch set changes and readiness.
+`KEEP=1` keeps the cluster.
 
 ## Community
 
