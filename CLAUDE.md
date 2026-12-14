@@ -58,8 +58,9 @@ there. This repository has:
 ## Constraints
 
 - **Read-only.** Never add a create, update, patch or delete call against the cluster.
-- **Identities go back byte for byte.** A signal or resync carries the watch set's identity
-  exactly as served; never rebuild one from the object.
+- **A resource type and an identity name an object**, and both go back byte for byte. Never
+  rebuild an identity from the object. Several names can be one object in the cluster; each is
+  signalled and reported.
 - **Uncovered is not absent.** An object the watcher cannot see (forbidden, unknown kind,
   unsynced) is reported `uncovered` with a reason, never `absent`.
 - **No content leaves the process.** Signals carry metadata only; bodies are digested in the

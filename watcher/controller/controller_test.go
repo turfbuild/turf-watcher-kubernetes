@@ -147,11 +147,19 @@ func (w *testWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func idJSON(apiVersion, kind, ns, name string) string {
-	if ns == "" {
-		return fmt.Sprintf(`{"api_version":%q,"kind":%q,"name":%q}`, apiVersion, kind, name)
+// idOf is an object as the engine names it, held by a typed resource where there
+// is one.
+func idOf(apiVersion, kind, ns, name string) watcher.Object {
+	typ := map[string]string{"ConfigMap": "kubernetes_config_map_v1", "Deployment": "kubernetes_deployment_v1",
+		"Job": "kubernetes_job_v1", "Namespace": "kubernetes_namespace_v1"}[kind]
+	if typ == "" {
+		typ = "kubernetes_manifest"
 	}
-	return fmt.Sprintf(`{"api_version":%q,"kind":%q,"name":%q,"namespace":%q}`, apiVersion, kind, name, ns)
+	identity := fmt.Sprintf(`{"api_version":%q,"kind":%q,"name":%q,"namespace":%q}`, apiVersion, kind, name, ns)
+	if ns == "" {
+		identity = fmt.Sprintf(`{"api_version":%q,"kind":%q,"name":%q}`, apiVersion, kind, name)
+	}
+	return watcher.Object{ResourceType: typ, IdentityJSON: identity}
 }
 
 func pom(apiVersion, kind, ns, name, rv string, gen int64, labels map[string]string, mf ...metav1.ManagedFieldsEntry) *metav1.PartialObjectMetadata {
@@ -236,13 +244,13 @@ func allCovered(items []watcher.ResyncItem) bool {
 }
 
 // awaitSignal waits for a signal on id after the first `after` signals.
-func (h *harness) awaitSignal(after int, id string, cond func(watcher.Signal) bool) watcher.Signal {
+func (h *harness) awaitSignal(after int, id watcher.Object, cond func(watcher.Signal) bool) watcher.Signal {
 	h.t.Helper()
 	var got watcher.Signal
 	ok := h.eng.Await(5*time.Second, func() bool {
 		ss := h.eng.Signals()
 		for _, s := range ss[min(after, len(ss)):] {
-			if s.IdentityJSON == id && cond(s) {
+			if s.Object == id && cond(s) {
 				got = s
 				return true
 			}
@@ -275,11 +283,11 @@ func TestDeploymentSignals(t *testing.T) {
 	kcm1 := mfe("kube-controller-manager", "Update", "status", 100, `{"f:status":{}}`)
 	d := pom("apps/v1", "Deployment", "app", "web", "10", 1, nil, tf1, kcm1)
 	h := newHarness(t, Config{}, []runtime.Object{d})
-	id := idJSON("apps/v1", "Deployment", "app", "web")
+	id := idOf("apps/v1", "Deployment", "app", "web")
 	h.eng.SetWatchSet(provider, id)
 
 	items := h.awaitResync(0, allCovered)
-	if !reflect.DeepEqual(items, []watcher.ResyncItem{{IdentityJSON: id, ResourceVersion: "10"}}) {
+	if !reflect.DeepEqual(items, []watcher.ResyncItem{{Object: id, ResourceVersion: "10"}}) {
 		t.Fatalf("first resync = %+v", items)
 	}
 	h.awaitWatches(&h.md.Fake, deployGVR, "app", 1)
@@ -329,7 +337,7 @@ func TestDeploymentSignals(t *testing.T) {
 func TestConfigMapData(t *testing.T) {
 	tf := map[string]any{"manager": "HashiCorp", "operation": "Update", "time": "2026-11-14T00:00:00Z", "fieldsType": "FieldsV1", "fieldsV1": map[string]any{"f:data": map[string]any{}}}
 	h := newHarness(t, Config{}, nil, cmObj("app", "conf", "5", map[string]any{"k": "v"}, tf))
-	id := idJSON("v1", "ConfigMap", "app", "conf")
+	id := idOf("v1", "ConfigMap", "app", "conf")
 	h.eng.SetWatchSet(provider, id)
 	h.awaitResync(0, allCovered)
 	h.awaitWatches(&h.dyn.Fake, cmGVR, "app", 1)
@@ -365,10 +373,10 @@ func containsStr(s, sub string) bool {
 // signal, an echo when the provider created it.
 func TestAbsentThenCreated(t *testing.T) {
 	h := newHarness(t, Config{}, nil)
-	id := idJSON("batch/v1", "Job", "app", "migrate")
+	id := idOf("batch/v1", "Job", "app", "migrate")
 	h.eng.SetWatchSet(provider, id)
 	items := h.awaitResync(0, allCovered)
-	if !reflect.DeepEqual(items, []watcher.ResyncItem{{IdentityJSON: id, Absent: true}}) {
+	if !reflect.DeepEqual(items, []watcher.ResyncItem{{Object: id, Absent: true}}) {
 		t.Fatalf("resync = %+v", items)
 	}
 	h.awaitWatches(&h.md.Fake, jobGVR, "app", 1)
@@ -379,12 +387,43 @@ func TestAbsentThenCreated(t *testing.T) {
 	}
 }
 
+// One Deployment held by two resource types, and once more under an identity
+// spelled another way, is one informer and an object for each: every change is
+// signalled for all of them, and a resync reports all of them.
+func TestSeveralNamesForOneObject(t *testing.T) {
+	h := newHarness(t, Config{}, []runtime.Object{pom("apps/v1", "Deployment", "default", "web", "10", 1, nil)})
+	v1 := idOf("apps/v1", "Deployment", "default", "web")
+	legacy := watcher.Object{ResourceType: "kubernetes_deployment", IdentityJSON: v1.IdentityJSON}
+	manifest := watcher.Object{ResourceType: "kubernetes_manifest", IdentityJSON: `{"api_version":"apps/v1","kind":"Deployment","name":"web","namespace":""}`}
+	names := []watcher.Object{legacy, v1, manifest}
+	h.eng.SetWatchSet(provider, names...)
+	items := h.awaitResync(0, allCovered)
+	for i, o := range names {
+		if len(items) != 3 || items[i] != (watcher.ResyncItem{Object: o, ResourceVersion: "10"}) {
+			t.Fatalf("first resync = %+v", items)
+		}
+	}
+	if got := h.c.Stats().Informers; len(got) != 1 {
+		t.Errorf("informers = %v, want one", got)
+	}
+	h.awaitWatches(&h.md.Fake, deployGVR, "default", 1)
+	h.mdUpdate(deployGVR, pom("apps/v1", "Deployment", "default", "web", "11", 2, nil))
+	for _, o := range names {
+		if s := h.awaitSignal(0, o, anySignal); s.ResourceVersion != "11" || !reflect.DeepEqual(s.Kinds, kinds(watcher.Spec)) {
+			t.Errorf("signal = %+v", s)
+		}
+	}
+	if n := len(h.eng.Signals()); n != 3 {
+		t.Errorf("%d signals, want 3", n)
+	}
+}
+
 // A kind the server does not serve is absent with a reason, does not stop the
 // watcher watching the rest, and is picked up on a later resync once served.
 func TestUnservedKind(t *testing.T) {
 	w := pom("example.com/v1", "Widget", "", "w1", "8", 1, nil)
 	h := newHarness(t, Config{}, []runtime.Object{w, pom("v1", "Namespace", "", "app", "2", 0, nil)})
-	wid, nsid := idJSON("example.com/v1", "Widget", "", "w1"), idJSON("v1", "Namespace", "", "app")
+	wid, nsid := idOf("example.com/v1", "Widget", "", "w1"), idOf("v1", "Namespace", "", "app")
 	h.eng.SetWatchSet(provider, wid, nsid)
 	items := h.awaitResync(0, allCovered)
 	if !items[0].Absent || items[0].Reason == "" || items[1].ResourceVersion != "2" {
@@ -410,8 +449,8 @@ func TestWatchSetAdjustsInformers(t *testing.T) {
 	b1 := pom("apps/v1", "Deployment", "b", "b1", "1", 1, nil)
 	j := pom("batch/v1", "Job", "a", "j", "1", 1, nil)
 	h := newHarness(t, Config{}, []runtime.Object{a1, a2, b1, j})
-	ida1, ida2 := idJSON("apps/v1", "Deployment", "a", "a1"), idJSON("apps/v1", "Deployment", "a", "a2")
-	idb1, idj := idJSON("apps/v1", "Deployment", "b", "b1"), idJSON("batch/v1", "Job", "a", "j")
+	ida1, ida2 := idOf("apps/v1", "Deployment", "a", "a1"), idOf("apps/v1", "Deployment", "a", "a2")
+	idb1, idj := idOf("apps/v1", "Deployment", "b", "b1"), idOf("batch/v1", "Job", "a", "j")
 
 	runs := func() map[string]*informerRun {
 		h.c.in.mu.Lock()
@@ -483,7 +522,7 @@ func TestRelistAfterGoneResyncs(t *testing.T) {
 		}
 		return false, nil, nil
 	})
-	id := idJSON("apps/v1", "Deployment", "app", "web")
+	id := idOf("apps/v1", "Deployment", "app", "web")
 	h.eng.SetWatchSet(provider, id)
 	h.awaitResync(0, allCovered)
 	h.awaitWatches(&h.md.Fake, deployGVR, "app", 1)
@@ -508,7 +547,7 @@ func TestForbiddenIsUncovered(t *testing.T) {
 	h.md.PrependReactor("list", "jobs", func(clienttesting.Action) (bool, runtime.Object, error) {
 		return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "batch", Resource: "jobs"}, "", fmt.Errorf("no"))
 	})
-	id := idJSON("batch/v1", "Job", "app", "j")
+	id := idOf("batch/v1", "Job", "app", "j")
 	h.eng.SetWatchSet(provider, id)
 	items := h.awaitResync(0, func(it []watcher.ResyncItem) bool { return it[0].Uncovered })
 	if items[0].Absent || !containsStr(items[0].Reason, "forbidden") {
@@ -520,7 +559,7 @@ func TestForbiddenIsUncovered(t *testing.T) {
 // dropped, and a resync goes out when it is back.
 func TestEngineOutageFallsBackToResync(t *testing.T) {
 	h := newHarness(t, Config{Feed: feed.Config{OutageResync: 200 * time.Millisecond}}, []runtime.Object{pom("apps/v1", "Deployment", "app", "web", "1", 1, nil)})
-	id := idJSON("apps/v1", "Deployment", "app", "web")
+	id := idOf("apps/v1", "Deployment", "app", "web")
 	h.eng.SetWatchSet(provider, id)
 	h.awaitResync(0, allCovered)
 	h.awaitWatches(&h.md.Fake, deployGVR, "app", 1)
@@ -547,11 +586,11 @@ func TestHeartbeat(t *testing.T) {
 // A queue overflow in the controller ends in a resync, not a blocked handler.
 func TestOverflowResyncs(t *testing.T) {
 	var objs []runtime.Object
-	var ids []string
+	var ids []watcher.Object
 	for i := range 5 {
 		name := fmt.Sprintf("d%d", i)
 		objs = append(objs, pom("apps/v1", "Deployment", "app", name, "1", 1, nil))
-		ids = append(ids, idJSON("apps/v1", "Deployment", "app", name))
+		ids = append(ids, idOf("apps/v1", "Deployment", "app", name))
 	}
 	h := newHarness(t, Config{Feed: feed.Config{MaxPending: 2}}, objs)
 	h.eng.SetWatchSet(provider, ids...)
@@ -589,7 +628,7 @@ func TestUnbuiltWatchSetIsPolled(t *testing.T) {
 	if s := h.c.Stats(); len(s.Informers) != 0 {
 		t.Fatalf("informers before the table was built: %v", s.Informers)
 	}
-	id := idJSON("apps/v1", "Deployment", "app", "web")
+	id := idOf("apps/v1", "Deployment", "app", "web")
 	h.eng.SetWatchSetSilently(provider, id) // built; only a poll sees it
 	h.awaitResync(0, func(it []watcher.ResyncItem) bool { return len(it) == 1 && it[0].ResourceVersion == "1" })
 	if n := h.eng.UnbuiltResyncs(); n != 0 {
@@ -602,7 +641,7 @@ func TestUnbuiltWatchSetIsPolled(t *testing.T) {
 func TestHeartbeatRefetchesAStaleWatchSet(t *testing.T) {
 	h := newHarness(t, Config{Feed: feed.Config{HeartbeatInterval: 50 * time.Millisecond}},
 		[]runtime.Object{pom("apps/v1", "Deployment", "app", "a", "1", 1, nil), pom("apps/v1", "Deployment", "app", "b", "1", 1, nil)})
-	ida, idb := idJSON("apps/v1", "Deployment", "app", "a"), idJSON("apps/v1", "Deployment", "app", "b")
+	ida, idb := idOf("apps/v1", "Deployment", "app", "a"), idOf("apps/v1", "Deployment", "app", "b")
 	h.eng.SetWatchSet(provider, ida)
 	h.awaitResync(0, allCovered)
 	n := len(h.eng.Resyncs())
@@ -617,24 +656,24 @@ func TestHeartbeatRefetchesAStaleWatchSet(t *testing.T) {
 // together the whole set, in order.
 func TestResyncIsChunked(t *testing.T) {
 	var objs []runtime.Object
-	var ids []string
+	var ids []watcher.Object
 	for i := range 5 {
 		name := fmt.Sprintf("d%d", i)
 		objs = append(objs, pom("apps/v1", "Deployment", "app", name, "1", 1, nil))
-		ids = append(ids, idJSON("apps/v1", "Deployment", "app", name))
+		ids = append(ids, idOf("apps/v1", "Deployment", "app", name))
 	}
 	h := newHarnessLimits(t, Config{}, signals.Limits{ResyncItems: 2}, objs)
 	h.eng.SetWatchSet(provider, ids...)
 	if !h.eng.Await(5*time.Second, func() bool { return len(h.eng.Resyncs()) >= 3 }) {
 		t.Fatalf("resyncs = %+v", h.eng.Resyncs())
 	}
-	var got []string
+	var got []watcher.Object
 	for i, r := range h.eng.Resyncs()[:3] {
 		if want := []int{2, 2, 1}[i]; len(r.Items) != want {
 			t.Errorf("chunk %d has %d items, want %d", i, len(r.Items), want)
 		}
 		for _, it := range r.Items {
-			got = append(got, it.IdentityJSON)
+			got = append(got, it.Object)
 		}
 	}
 	if !reflect.DeepEqual(got, ids) {
@@ -642,11 +681,11 @@ func TestResyncIsChunked(t *testing.T) {
 	}
 }
 
-// A watch set version that moves with the same identities (the version is
+// A watch set version that moves with the same objects (the version is
 // the source's) costs no resync.
 func TestIdenticalWatchSetSkipsResync(t *testing.T) {
 	h := newHarness(t, Config{}, []runtime.Object{pom("apps/v1", "Deployment", "app", "web", "1", 1, nil)})
-	id := idJSON("apps/v1", "Deployment", "app", "web")
+	id := idOf("apps/v1", "Deployment", "app", "web")
 	h.eng.SetWatchSet(provider, id)
 	h.awaitResync(0, allCovered)
 	n := len(h.eng.Resyncs())
@@ -682,7 +721,7 @@ func (h *harness) awaitReady(want string) {
 func TestAnswerVersionRefetches(t *testing.T) {
 	h := newHarness(t, Config{},
 		[]runtime.Object{pom("apps/v1", "Deployment", "app", "a", "1", 1, nil), pom("apps/v1", "Deployment", "app", "b", "1", 1, nil)})
-	ida, idb := idJSON("apps/v1", "Deployment", "app", "a"), idJSON("apps/v1", "Deployment", "app", "b")
+	ida, idb := idOf("apps/v1", "Deployment", "app", "a"), idOf("apps/v1", "Deployment", "app", "b")
 	h.eng.SetWatchSet(provider, ida)
 	h.awaitResync(0, allCovered)
 	h.awaitWatches(&h.md.Fake, deployGVR, "app", 1)
@@ -701,7 +740,7 @@ func TestAnswerVersionRefetches(t *testing.T) {
 // leaves the identities as they were.
 func TestBuildingResendsAfterTheWatchSetMoves(t *testing.T) {
 	h := newHarness(t, Config{}, []runtime.Object{pom("apps/v1", "Deployment", "app", "web", "1", 1, nil)})
-	id := idJSON("apps/v1", "Deployment", "app", "web")
+	id := idOf("apps/v1", "Deployment", "app", "web")
 	h.eng.SetWatchSet(provider, id)
 	h.awaitResync(0, allCovered)
 	h.awaitWatches(&h.md.Fake, deployGVR, "app", 1)
@@ -730,7 +769,7 @@ func TestBuildingResendsAfterTheWatchSetMoves(t *testing.T) {
 // the watcher unready; registered again, it watches and resyncs from scratch.
 func TestNotRegisteredStopsAndRecovers(t *testing.T) {
 	h := newHarness(t, Config{}, []runtime.Object{pom("apps/v1", "Deployment", "app", "web", "1", 1, nil)})
-	id := idJSON("apps/v1", "Deployment", "app", "web")
+	id := idOf("apps/v1", "Deployment", "app", "web")
 	h.eng.SetWatchSet(provider, id)
 	h.awaitResync(0, allCovered)
 	h.awaitReady("")
@@ -756,7 +795,7 @@ func TestUnauthorizedIsNotReady(t *testing.T) {
 	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden} {
 		t.Run(fmt.Sprint(code), func(t *testing.T) {
 			h := newHarness(t, Config{}, []runtime.Object{pom("apps/v1", "Deployment", "app", "web", "1", 1, nil)})
-			id := idJSON("apps/v1", "Deployment", "app", "web")
+			id := idOf("apps/v1", "Deployment", "app", "web")
 			h.eng.SetWatchSet(provider, id)
 			h.awaitResync(0, allCovered)
 			h.awaitReady("")
@@ -777,7 +816,7 @@ func TestUnauthorizedIsNotReady(t *testing.T) {
 // A long poll answered as capped waits CappedWait before asking again.
 func TestCappedLongPollWaits(t *testing.T) {
 	h := newHarness(t, Config{Feed: feed.Config{CappedWait: 300 * time.Millisecond}}, nil)
-	h.eng.SetWatchSet(provider, idJSON("batch/v1", "Job", "app", "j"))
+	h.eng.SetWatchSet(provider, idOf("batch/v1", "Job", "app", "j"))
 	h.awaitResync(0, func([]watcher.ResyncItem) bool { return true })
 	h.eng.SetCapped(true)
 	n := len(h.eng.WatchSetCalls())
@@ -833,9 +872,9 @@ func TestTwoProviderTypes(t *testing.T) {
 	go func() { _ = c2.Run(ctx); close(done) }()
 	t.Cleanup(func() { cancel(); <-done })
 
-	id := idJSON("apps/v1", "Deployment", "app", "web")
+	id := idOf("apps/v1", "Deployment", "app", "web")
 	h.eng.SetWatchSet(provider, id)
-	h.eng.SetWatchSet(other, idJSON("v1", "Namespace", "", "app"))
+	h.eng.SetWatchSet(other, idOf("v1", "Namespace", "", "app"))
 	byType := func() map[string]int {
 		out := map[string]int{}
 		for _, r := range h.eng.Resyncs() {

@@ -44,19 +44,20 @@ const (
 	present
 )
 
-// target is the input's record of one watched object: what the engine
-// calls it (every identity JSON naming it; normally one) and the last
-// observation, from which the next event is classified.
+// target is the input's record of one object in the cluster: what the engine
+// calls it (every watch set item that names it) and the last observation, from
+// which the next event is classified. One object has several names when it is
+// held as kubernetes_deployment and as kubernetes_deployment_v1, for example.
 type target struct {
-	ids   []string
+	names []watcher.Object
 	state targetState
 	obs   observation
 }
 
 // parsedItem is one watch set item, decoded and resolved.
 type parsedItem struct {
-	json string
-	key  *objKey // nil when the item could not be placed
+	object watcher.Object
+	key    *objKey // nil when the item could not be placed
 	// uncovered or notServed, when key is nil: why.
 	uncovered string
 	notServed string
@@ -139,7 +140,7 @@ func (c *input) rebuildLocked(mappings map[schema.GroupVersionKind]mapResult) in
 	resources := map[informerKey]schema.GroupVersionResource{}
 	targets := map[objKey]*target{}
 	for i, it := range c.items {
-		p := parsedItem{json: it.IdentityJSON}
+		p := parsedItem{object: it.Object}
 		id, err := ParseIdentity(it.IdentityJSON)
 		if err != nil {
 			p.uncovered = "identity does not parse: " + err.Error()
@@ -183,8 +184,8 @@ func (c *input) rebuildLocked(mappings map[schema.GroupVersionKind]mapResult) in
 			}
 			targets[k] = t
 		}
-		if !contains(t.ids, it.IdentityJSON) {
-			t.ids = append(t.ids, it.IdentityJSON)
+		if !slices.Contains(t.names, it.Object) {
+			t.names = append(t.names, it.Object)
 		}
 	}
 	for k, r := range c.informers {
@@ -481,9 +482,9 @@ func (c *input) onDelete(run *informerRun, o any) {
 
 func (c *input) emitLocked(t *target, kinds []watcher.ChangeKind, managers []string, rv string) {
 	now := time.Now()
-	for _, id := range t.ids {
+	for _, o := range t.names {
 		c.sink.Signal(watcher.Signal{
-			IdentityJSON:    id,
+			Object:          o,
 			Kinds:           slices.Sorted(slices.Values(kinds)),
 			ResourceVersion: rv,
 			Managers:        managers,
@@ -500,7 +501,7 @@ func (c *input) resyncItems() []watcher.ResyncItem {
 	defer c.mu.Unlock()
 	out := make([]watcher.ResyncItem, 0, len(c.parsed))
 	for _, p := range c.parsed {
-		it := watcher.ResyncItem{IdentityJSON: p.json}
+		it := watcher.ResyncItem{Object: p.object}
 		switch {
 		case p.uncovered != "":
 			it.Uncovered, it.Reason = true, p.uncovered
@@ -536,13 +537,4 @@ func sameSet(a, b map[string]bool) bool {
 		}
 	}
 	return true
-}
-
-func contains(ss []string, s string) bool {
-	for _, x := range ss {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }

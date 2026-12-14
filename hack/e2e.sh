@@ -275,27 +275,31 @@ pod_field() { k -n turf-system get pod -l app.kubernetes.io/instance=turf-watche
 ready() { [ "$(pod_field 'status.conditions[?(@.type=="Ready")].status')" = True ]; }
 not_ready() { [ "$(pod_field 'status.conditions[?(@.type=="Ready")].status')" = False ]; }
 
-id_flags='{"namespace":"e2e-app","name":"flags","kind":"ConfigMap","api_version":"v1"}'
-id_web='{"api_version":"apps/v1","kind":"Deployment","namespace":"e2e-app","name":"web"}'
-id_missing='{"api_version":"v1","kind":"ConfigMap","name":"missing","namespace":"e2e-app"}'
-id_late='{"name":"late","api_version":"v1","namespace":"e2e-app","kind":"ConfigMap"}'
-id_secret='{"api_version":"v1","kind":"Secret","name":"creds","namespace":"e2e-app"}'
-watch_set() { # identity...
+# The watched objects, as a message names them.
+object() { printf '{"resource_type":"%s","identity":%s}' "$1" "$2"; }
+id_flags=$(object kubernetes_config_map_v1 '{"namespace":"e2e-app","name":"flags","kind":"ConfigMap","api_version":"v1"}')
+web='{"api_version":"apps/v1","kind":"Deployment","namespace":"e2e-app","name":"web"}'
+id_web=$(object kubernetes_deployment_v1 "$web")
+id_web_legacy=$(object kubernetes_deployment "$web") # another workspace's name for it
+id_missing=$(object kubernetes_config_map_v1 '{"api_version":"v1","kind":"ConfigMap","name":"missing","namespace":"e2e-app"}')
+id_late=$(object kubernetes_config_map_v1 '{"name":"late","api_version":"v1","namespace":"e2e-app","kind":"ConfigMap"}')
+id_secret=$(object kubernetes_secret_v1 '{"api_version":"v1","kind":"Secret","name":"creds","namespace":"e2e-app"}')
+watch_set() { # object...
   local items
-  items=$(printf '%s\n' "$@" | jq -s -c '[.[] | {identity: .}]')
+  items=$(printf '%s\n' "$@" | jq -s -c .)
   admin PUT /admin/watch-set "{\"provider\":\"$provider\",\"items\":$items}" >/dev/null
 }
 
 # jq over what the fake received. $id arguments are compared as compact JSON
-# text, key order included: the identity must come back exactly as given.
+# text, key order included: they must come back exactly as given.
 rq() { received | jq -e "$@"; }
 resync_has() { # jq condition on an item, given $id
   rq --arg id "$1" "[.posts[].events[] | select(.type == \"build.turf.resync\") | .data.items[]
-    | select((.identity | tojson) == \$id) | select($2)] | length > 0"
+    | select(({resource_type, identity} | tojson) == \$id) | select($2)] | length > 0"
 }
-signal_has() { # identity, jq condition on .data
+signal_has() { # object, jq condition on .data
   rq --arg id "$1" "[.posts[].events[] | select(.type == \"build.turf.signal\") | .data
-    | select((.identity | tojson) == \$id) | select($2)] | length > 0"
+    | select(({resource_type, identity} | tojson) == \$id) | select($2)] | length > 0"
 }
 
 # --- phase 1: wide RBAC -----------------------------------------------------
@@ -303,7 +307,7 @@ log "phase 1: the watcher, the proxy, the protocol"
 await 180 "the watcher becomes Ready" ready
 pod_uid=$(pod_field metadata.uid)
 
-watch_set "$id_flags" "$id_web" "$id_missing"
+watch_set "$id_flags" "$id_web_legacy" "$id_web" "$id_missing"
 await 90 "resync: the ConfigMap is present with a resource version" \
   resync_has "$id_flags" '(.resource_version // "") != "" and (.absent | not) and (.uncovered | not)'
 await 30 "resync: the Deployment is present with a resource version" \
@@ -320,6 +324,8 @@ await 60 "patch ConfigMap data: a signal with the exact identity and kinds [data
 k -n e2e-app scale deployment web --replicas=2 >/dev/null
 await 60 "scale Deployment: a signal with the exact identity and kind spec" \
   signal_has "$id_web" '(.kinds | index("spec")) != null'
+await 30 "and another for the second resource type that holds it" \
+  signal_has "$id_web_legacy" '(.kinds | index("spec")) != null'
 
 k -n e2e-app delete configmap flags >/dev/null
 await 60 "delete ConfigMap: a signal with kinds [\"deleted\"]" signal_has "$id_flags" '.kinds == ["deleted"]'
@@ -384,7 +390,7 @@ expect "403:RBAC: access denied" "the watcher's token, a .. path into another so
   "/restate/scope/$source_name/call/turf.Signals/$source_name/../../../other/call/turf.Signals/other/Post" POST "$tok_watcher" --path-as-is
 
 log "following the watch set"
-watch_set "$id_flags" "$id_web" "$id_missing" "$id_late"
+watch_set "$id_flags" "$id_web_legacy" "$id_web" "$id_missing" "$id_late"
 await 90 "a watch set change: the new ConfigMap appears in a resync" \
   resync_has "$id_late" '(.resource_version // "") != ""'
 k -n e2e-app patch configmap late --type merge -p '{"data":{"mode":"yellow"}}' >/dev/null
@@ -436,7 +442,7 @@ if k auth can-i list secrets -n e2e-app --as "$subject" >/dev/null 2>&1; then
 else
   pass "the narrowed ClusterRole no longer grants Secrets"
 fi
-watch_set "$id_flags" "$id_web" "$id_missing" "$id_late" "$id_secret"
+watch_set "$id_flags" "$id_web_legacy" "$id_web" "$id_missing" "$id_late" "$id_secret"
 await 120 "narrowed RBAC: the Secret is uncovered with a reason" \
   resync_has "$id_secret" '.uncovered == true and (.reason // "") != ""'
 if resync_has "$id_secret" '.absent == true' >/dev/null 2>&1; then
@@ -446,8 +452,8 @@ else
 fi
 await 60 "narrowed RBAC: readable kinds are still present in the same resync" \
   rq --arg s "$id_secret" --arg l "$id_late" '[.posts[].events[] | select(.type == "build.turf.resync") | .data.items
-    | select(any(.[]; (.identity | tojson) == $s and .uncovered == true))
-    | select(any(.[]; (.identity | tojson) == $l and (.resource_version // "") != ""))] | length > 0'
+    | select(any(.[]; ({resource_type, identity} | tojson) == $s and .uncovered == true))
+    | select(any(.[]; ({resource_type, identity} | tojson) == $l and (.resource_version // "") != ""))] | length > 0'
 await 30 "narrowed RBAC: the watcher stays Ready" ready
 if [ "$(pod_field metadata.uid)" = "$pod_uid" ]; then
   pass "narrowed RBAC: the same pod throughout"

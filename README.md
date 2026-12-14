@@ -6,7 +6,9 @@ seconds when one changes. The engine confirms each change by reading the resourc
 its provider before it reports drift. The watcher only reads (get, list, watch), and it only
 dials out: nothing connects to it but the kubelet's probes and a metrics scraper.
 
-> The watcher needs a Turf engine that serves the drift signals protocol: Turf 1.6 or later.
+> The watcher needs Turf 1.7.1 or later. With an older engine it stays not ready and says so.
+> Upgrade the engine and the watcher together: Turf 1.7.1 does not take the signals of a watcher
+> before 0.3.0.
 
 ## How it fits
 
@@ -178,7 +180,7 @@ reason, never as `absent`, and the watcher keeps retrying it.
 
 Sent to the engine:
 
-- identities, exactly as the watch set gave them (`api_version`, `kind`, `namespace`, `name`)
+- resource types and identities, exactly as the watch set gave them (`api_version`, `kind`, `namespace`, `name`)
 - resource versions
 - change kinds: `created`, `deleted`, `spec`, `metadata`, `data`
 - the names of the field managers that wrote, and whether the change looks like the
@@ -276,7 +278,7 @@ and a `source` label, the drift source:
 | `turf_watcher_resyncs_total{cause}` | Resyncs delivered, by cause. |
 | `turf_watcher_informers` | Informers running. |
 | `turf_watcher_watch_set_version` | The watch set version last applied. |
-| `turf_watcher_watch_set_items` | Identities in that watch set. |
+| `turf_watcher_watch_set_items` | Objects in that watch set. |
 
 Plus the Go and process collectors.
 
