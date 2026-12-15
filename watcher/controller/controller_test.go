@@ -419,10 +419,12 @@ func TestSeveralNamesForOneObject(t *testing.T) {
 }
 
 // A kind the server does not serve is absent with a reason, does not stop the
-// watcher watching the rest, and is picked up on a later resync once served.
+// watcher watching the rest, and is picked up by the periodic lookup once
+// served, with a resync of its own.
 func TestUnservedKind(t *testing.T) {
 	w := pom("example.com/v1", "Widget", "", "w1", "8", 1, nil)
-	h := newHarness(t, Config{}, []runtime.Object{w, pom("v1", "Namespace", "", "app", "2", 0, nil)})
+	h := newHarness(t, Config{Feed: feed.Config{ResyncInterval: 100 * time.Millisecond}},
+		[]runtime.Object{w, pom("v1", "Namespace", "", "app", "2", 0, nil)})
 	wid, nsid := idOf("example.com/v1", "Widget", "", "w1"), idOf("v1", "Namespace", "", "app")
 	h.eng.SetWatchSet(provider, wid, nsid)
 	items := h.awaitResync(0, allCovered)
@@ -432,7 +434,6 @@ func TestUnservedKind(t *testing.T) {
 
 	h.mapper.serve(widgetGVK, meta.RESTScopeRoot)
 	n := len(h.eng.Resyncs())
-	h.c.feed.RequestResync(feed.Reason{Cause: feed.Periodic})
 	items = h.awaitResync(n, func(it []watcher.ResyncItem) bool { return it[0].ResourceVersion == "8" })
 	if items[0].Absent || items[0].Uncovered {
 		t.Errorf("served widget = %+v", items[0])
@@ -553,6 +554,25 @@ func TestForbiddenIsUncovered(t *testing.T) {
 	if items[0].Absent || !containsStr(items[0].Reason, "forbidden") {
 		t.Errorf("forbidden item = %+v", items[0])
 	}
+}
+
+// An informer that syncs after its resync went out, which reported its objects
+// as not yet synced, asks for another: the engine keeps an object uncovered
+// until it is told otherwise.
+func TestLateSyncResyncs(t *testing.T) {
+	h := newHarness(t, Config{SyncTimeout: 200 * time.Millisecond}, []runtime.Object{pom("apps/v1", "Deployment", "app", "web", "1", 1, nil)})
+	var once sync.Once
+	h.md.PrependReactor("list", "deployments", func(clienttesting.Action) (bool, runtime.Object, error) {
+		once.Do(func() { time.Sleep(700 * time.Millisecond) })
+		return false, nil, nil
+	})
+	id := idOf("apps/v1", "Deployment", "app", "web")
+	h.eng.SetWatchSet(provider, id)
+	items := h.awaitResync(0, func(it []watcher.ResyncItem) bool { return it[0].Uncovered })
+	if items[0].Reason != "watch not yet synced" {
+		t.Fatalf("first resync = %+v", items)
+	}
+	h.awaitResync(1, func(it []watcher.ResyncItem) bool { return it[0].ResourceVersion == "1" && !it[0].Uncovered })
 }
 
 // While the engine is down signals queue; past the outage window they are
@@ -826,16 +846,14 @@ func TestCappedLongPollWaits(t *testing.T) {
 	}
 }
 
-// Before any watch set, events name the provider as configured; the readiness
-// probe waits for the first one.
+// Before any watch set there is no heartbeat, and the readiness probe waits
+// for the first one. Heartbeats then name the provider as the engine spells it.
 func TestNotReadyBeforeTheWatchSet(t *testing.T) {
 	h := newHarness(t, Config{Feed: feed.Config{HeartbeatInterval: 30 * time.Millisecond}}, nil)
 	h.eng.SetUnbuilt(provider)
-	if !h.eng.Await(2*time.Second, func() bool { return h.eng.Heartbeats() > 0 }) {
-		t.Fatal("no heartbeat")
-	}
-	if p := h.eng.HeartbeatEvents()[0].Provider; p != provider && p != canonical {
-		t.Errorf("heartbeat names %q", p)
+	time.Sleep(200 * time.Millisecond)
+	if n := h.eng.Heartbeats(); n != 0 {
+		t.Errorf("%d heartbeats before a built watch set", n)
 	}
 	if err := h.c.Ready(); err == nil {
 		t.Error("ready before a built watch set")
@@ -844,7 +862,7 @@ func TestNotReadyBeforeTheWatchSet(t *testing.T) {
 	h.awaitReady("")
 	if !h.eng.Await(2*time.Second, func() bool {
 		hb := h.eng.HeartbeatEvents()
-		return hb[len(hb)-1].Provider == canonical
+		return len(hb) > 0 && hb[len(hb)-1].Provider == canonical
 	}) {
 		t.Errorf("heartbeats after the watch set do not echo the engine's spelling: %+v", h.eng.HeartbeatEvents())
 	}

@@ -173,6 +173,7 @@ type input struct {
 	// syncWait is the watch set version whose informers are still syncing
 	// toward its resync; zero when none is.
 	syncWait int64
+	looking  bool // reresolveLoop is running
 }
 
 var _ feed.Input = (*input)(nil)
@@ -201,6 +202,10 @@ func (c *input) Apply(ctx context.Context, ws watcher.WatchSet, why feed.Reason)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.ctx, c.version, c.items = ctx, ws.Version, ws.Items
+	if !c.looking {
+		c.looking = true
+		go c.reresolveLoop(ctx)
+	}
 	c.rebuildLocked(mappings)
 	c.log.Info("informers running", "informers", len(c.informers))
 	c.syncWait = ws.Version
@@ -223,12 +228,10 @@ func (c *input) Stop() {
 // signal that was lost, except for its kinds and managers, and those are
 // hints: the engine reads the object before it believes anything.
 //
-// The periodic one first looks again for every kind that was not served or
-// did not resolve. Delivery waits for that, as it does for any resync.
-func (c *input) Resync(_ context.Context, req feed.ResyncRequest) ([]watcher.ResyncItem, bool) {
-	if req.Has(feed.Periodic) {
-		c.reresolve()
-	}
+// Kinds that were not served or did not resolve are looked up again on their
+// own schedule (reresolveLoop), not here: the feed holds its lock through a
+// resync, and a discovery call that hangs would hold up delivery with it.
+func (c *input) Resync(_ context.Context, _ feed.ResyncRequest) ([]watcher.ResyncItem, bool) {
 	return c.resyncItems(), true
 }
 

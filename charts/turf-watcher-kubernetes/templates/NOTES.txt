@@ -14,7 +14,8 @@ Check that it is ready:
   kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "turf-watcher.fullname" . }}
   kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}
 
-The pod is not ready while the source is not registered at the engine or the
-proxy refuses the token. The reason is in its log:
+The pod is not ready while the source is not registered at the engine, the
+proxy refuses the token, or the engine is older than Turf 1.7.1. The reason is
+in its log:
 
   kubectl -n {{ .Release.Namespace }} logs deployment/{{ include "turf-watcher.fullname" . }}

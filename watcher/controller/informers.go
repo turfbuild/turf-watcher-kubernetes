@@ -75,11 +75,14 @@ type informerRun struct {
 	reg     cache.ResourceEventHandlerRegistration
 
 	// Guarded by input.mu.
-	seen    map[string]bool // names observed since the run started
-	synced  bool
-	lists   int    // successful lists; every one after the first is a relist
-	listErr string // the last list's failure, until a list succeeds
-	gone    bool   // that failure was 404: the kind is no longer served
+	seen   map[string]bool // names observed since the run started
+	synced bool
+	lists  int // successful lists; every one after the first is a relist
+	// toldUnsynced: a resync reported this run's objects as not yet synced,
+	// so its sync asks for another.
+	toldUnsynced bool
+	listErr      string // the last list's failure, until a list succeeds
+	gone         bool   // that failure was 404: the kind is no longer served
 }
 
 // mapResult is a kind's resolution, taken outside the input's lock
@@ -90,18 +93,44 @@ type mapResult struct {
 	err       error
 }
 
+// reresolveLoop looks every kind up again once a resync interval, on its own
+// goroutine, until ctx ends.
+func (c *input) reresolveLoop(ctx context.Context) {
+	every := c.cfg.Feed.ResyncInterval
+	if every <= 0 {
+		every = 10 * time.Minute
+	}
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		c.reresolve()
+	}
+}
+
 // reresolve looks every kind up afresh (one not served before may be now)
 // and reconciles the informers against the same watch set. An informer it
 // starts is reported uncovered until it syncs, so a resync follows once it
-// has. The feed calls it through Resync, never during an Apply.
+// has. The lookups run outside the lock; if the watch set moved or was
+// stopped meanwhile, what they found is dropped, since Apply resolved its own.
 func (c *input) reresolve() {
 	c.mu.Lock()
 	items, version := c.items, c.version
 	c.mu.Unlock()
+	if items == nil {
+		return
+	}
 	c.clients.Mapper.Reset()
 	mappings := c.resolve(items)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.items == nil || c.version != version {
+		return
+	}
 	if c.rebuildLocked(mappings) > 0 && c.syncWait == 0 {
 		c.syncWait = version
 		go c.awaitSynced(version, feed.Reason{Cause: feed.Periodic, Detail: "informers started for kinds served again"})
@@ -374,6 +403,10 @@ func (c *input) awaitRunSynced(ctx context.Context, run *informerRun) {
 		return
 	}
 	run.synced = true
+	if run.toldUnsynced {
+		// The engine keeps an uncovered object so until told otherwise.
+		c.sink.RequestResync(feed.Reason{Cause: feed.Relist, Detail: "synced after a resync: " + run.key.String()})
+	}
 	for k, t := range c.targets {
 		if k.informerKey != run.key || run.seen[k.Name] {
 			continue
@@ -516,6 +549,9 @@ func (c *input) resyncItems() []watcher.ResyncItem {
 				it.Uncovered, it.Reason = true, run.listErr
 			case t == nil || t.state == unknown:
 				it.Uncovered, it.Reason = true, "watch not yet synced"
+				if run != nil {
+					run.toldUnsynced = true
+				}
 			case t.state == absent:
 				it.Absent = true
 			default:

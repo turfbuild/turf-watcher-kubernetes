@@ -6,8 +6,9 @@ seconds when one changes. The engine confirms each change by reading the resourc
 its provider before it reports drift. The watcher only reads (get, list, watch), and it only
 dials out: nothing connects to it but the kubelet's probes and a metrics scraper.
 
-> The watcher needs Turf 1.7.1 or later. With an older engine it stays not ready and says so, so
-> upgrade the engine first. A watcher before 0.3.0 works with both.
+> The watcher needs Turf 1.7.1 or later, so upgrade the engine first. With an older engine it
+> stays not ready and says so, from the time a workspace binds the source. A watcher before
+> 0.3.0 works with both.
 
 ## How it fits
 
