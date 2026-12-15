@@ -69,7 +69,7 @@ aliased block per cluster (`west`, `east`) and bind `kubernetes.west` and `kuber
    every 30 seconds. It never names a workspace; the engine routes each event to the
    workspaces that manage the object.
 
-The wire contract is the [drift signals protocol](https://github.com/turfbuild/turf-watcher-go/blob/main/docs/protocol.md).
+The wire contract is the [drift signals protocol](https://github.com/turfbuild/turf-watcher-go/blob/v0.1.0/docs/protocol.md).
 
 ## Install
 
