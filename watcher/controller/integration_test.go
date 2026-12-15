@@ -42,10 +42,11 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"github.com/turfbuild/turf-watcher-kubernetes/watcher"
+	"github.com/turfbuild/turf-watcher-go/feed"
+	"github.com/turfbuild/turf-watcher-go/signals"
+	"github.com/turfbuild/turf-watcher-go/signalstest"
+	"github.com/turfbuild/turf-watcher-go/watcher"
 	"github.com/turfbuild/turf-watcher-kubernetes/watcher/controller"
-	"github.com/turfbuild/turf-watcher-kubernetes/watcher/signals"
-	"github.com/turfbuild/turf-watcher-kubernetes/watcher/signalstest"
 )
 
 const (
@@ -214,8 +215,9 @@ func startWatcher(t *testing.T, cfg *rest.Config, eng *signalstest.Server) *itWa
 		t.Fatal(err)
 	}
 	c, err := controller.New(controller.Config{
-		Provider: itProvider, CoalesceWindow: 500 * time.Millisecond,
-		RelistSettle: time.Second, HeartbeatInterval: time.Second, Logger: log,
+		Feed: feed.Config{Provider: itProvider, Source: itSource, CoalesceWindow: 500 * time.Millisecond,
+			HeartbeatInterval: time.Second, Logger: log},
+		RelistSettle: time.Second,
 	}, client, controller.Clients{Dynamic: dyn, Metadata: md, Mapper: mapper})
 	if err != nil {
 		t.Fatal(err)
@@ -236,20 +238,21 @@ func (f *itWatcher) stop() {
 	}
 }
 
-func itID(apiVersion, kind, ns, name string) string {
+func itObject(resourceType, apiVersion, kind, ns, name string) watcher.Object {
+	identity := fmt.Sprintf(`{"api_version":%q,"kind":%q,"name":%q,"namespace":%q}`, apiVersion, kind, name, ns)
 	if ns == "" {
-		return fmt.Sprintf(`{"api_version":%q,"kind":%q,"name":%q}`, apiVersion, kind, name)
+		identity = fmt.Sprintf(`{"api_version":%q,"kind":%q,"name":%q}`, apiVersion, kind, name)
 	}
-	return fmt.Sprintf(`{"api_version":%q,"kind":%q,"name":%q,"namespace":%q}`, apiVersion, kind, name, ns)
+	return watcher.Object{ResourceType: resourceType, IdentityJSON: identity}
 }
 
-func (f *itWatcher) awaitSignal(after int, id string, d time.Duration, cond func(watcher.Signal) bool) watcher.Signal {
+func (f *itWatcher) awaitSignal(after int, id watcher.Object, d time.Duration, cond func(watcher.Signal) bool) watcher.Signal {
 	f.t.Helper()
 	var got watcher.Signal
 	if !f.eng.Await(d, func() bool {
 		ss := f.eng.Signals()
 		for _, s := range ss[min(after, len(ss)):] {
-			if s.IdentityJSON == id && cond(s) {
+			if s.Object == id && cond(s) {
 				got = s
 				return true
 			}
@@ -258,7 +261,7 @@ func (f *itWatcher) awaitSignal(after int, id string, d time.Duration, cond func
 	}) {
 		f.t.Fatalf("no matching signal on %s; signals since %d: %+v", id, after, f.eng.Signals()[min(after, len(f.eng.Signals())):])
 	}
-	f.t.Logf("signal: kinds=%v rv=%s managers=%v echo=%v id=%s", got.Kinds, got.ResourceVersion, got.Managers, got.Echo, got.IdentityJSON)
+	f.t.Logf("signal: kinds=%v rv=%s managers=%v echo=%v id=%s", got.Kinds, got.ResourceVersion, got.Managers, got.Echo, got.Object)
 	return got
 }
 
@@ -281,10 +284,10 @@ func (f *itWatcher) awaitResync(after int, d time.Duration, cond func([]watcher.
 	return got
 }
 
-func signalsOn(ss []watcher.Signal, id string) []watcher.Signal {
+func signalsOn(ss []watcher.Signal, id watcher.Object) []watcher.Signal {
 	var out []watcher.Signal
 	for _, s := range ss {
-		if s.IdentityJSON == id {
+		if s.Object == id {
 			out = append(out, s)
 		}
 	}
@@ -303,9 +306,9 @@ func TestIntegration(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = dyn.Resource(itNS).Delete(context.Background(), ns, metav1.DeleteOptions{}) })
 
-	deployID := itID("apps/v1", "Deployment", ns, "web")
-	cmID := itID("v1", "ConfigMap", ns, "conf")
-	widgetID := itID("example.com/v1", "Widget", "", "w1")
+	deployID := itObject("kubernetes_deployment_v1", "apps/v1", "Deployment", ns, "web")
+	cmID := itObject("kubernetes_config_map_v1", "v1", "ConfigMap", ns, "conf")
+	widgetID := itObject("kubernetes_manifest", "example.com/v1", "Widget", "", "w1")
 
 	eng := signalstest.New(itSource, false)
 	eng.SetWatchSet(itProvider, deployID, cmID, widgetID)

@@ -1,4 +1,4 @@
-package watcher
+package controller
 
 import (
 	"encoding/json"
@@ -19,7 +19,7 @@ import (
 //     cluster-scoped kind has no namespace attribute at all.
 //
 // So namespace may be absent, null or empty, and all three mean the same: not
-// given. The controller resolves a missing namespace on a namespaced kind to
+// given. The input resolves a missing namespace on a namespaced kind to
 // "default", as the provider's own import does.
 type Identity struct {
 	APIVersion string

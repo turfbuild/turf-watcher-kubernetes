@@ -5,9 +5,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Turf watcher for Kubernetes: one process watches one cluster and feeds one drift source
 registered at the Turf engine. It long-polls the source's watch set, keeps informers for
 the objects it names, and posts CloudEvents batches to the engine's `turf.Signals`
-endpoint. It only reads from the cluster and only dials out. `docs/protocol.md` is the
-wire contract; the README is the user-facing spec and must stay in sync with the code
-(flags, values, what leaves the cluster, timing).
+endpoint. It only reads from the cluster and only dials out. The wire contract is
+`docs/protocol.md` in the shared library, turf-watcher-go; the README is the user-facing
+spec and must stay in sync with the code (flags, values, what leaves the cluster, timing,
+metrics).
 
 ## Commands
 
@@ -36,27 +37,30 @@ Workflows:
 
 ## Architecture
 
-- `cmd/turf-watcher-kubernetes`: flags (each with a `TURF_WATCHER_*` variable), one
-  `controller.Controller` per `--provider` sharing one engine client, probes on `:8081`
-  (`/healthz` process only, `/readyz` from `Controller.Ready`), metrics on `:8080`.
-- `watcher/`: the shared types: identities, watch sets, signals, resyncs, the `Engine`
-  interface and its errors (`ErrNotRegistered` for 404, `ErrUnauthorized` for 401/403).
-- `watcher/signals`: the HTTP client of `turf.Signals` (Post, WatchSet), CloudEvents
-  encoding, splitting at the endpoint's per-post bounds, the token file read per request.
-- `watcher/controller`: the watch-set loop, informers per (kind, namespace), classification
-  against the controller's own record of each object, the coalescing queue, delivery with
-  backoff and outage resyncs, heartbeats, metrics. Content kinds get full informers whose
-  transform digests and drops the body before caching.
-- `watcher/signalstest`: an in-memory `turf.Signals` endpoint for tests, with an admin
-  surface (`admin.go`); `cmd/fake-signals` serves it for the kind test.
+The platform-neutral half is the library `github.com/turfbuild/turf-watcher-go`: the shared
+types (`watcher`), the HTTP client (`signals`), the watch-set loop, queue, delivery,
+heartbeats and their metrics (`feed`), what `main` needs (`daemon`), and the in-memory
+endpoint (`signalstest`, `cmd/fake-signals`). A change to any of those, or to the wire, goes
+there. This repository has:
+
+- `cmd/turf-watcher-kubernetes`: the flags that are this watcher's own, and one
+  `controller.Controller` per `--provider`, sharing one engine client. `daemon` supplies the
+  common flags (each with a `TURF_WATCHER_*` variable), probes on `:8081` (`/healthz` process
+  only, `/readyz` from `Controller.Ready`) and metrics on `:8080`.
+- `watcher/controller`: the `feed.Input` for Kubernetes. Informers per (kind, namespace),
+  classification against the input's own record of each object, resyncs of every item's
+  resource version, the `turf_watcher_informers` gauge, and `hashicorp/kubernetes` identities
+  (`identity.go`). Content kinds get full informers whose transform digests and drops the body
+  before caching.
 - `charts/turf-watcher-kubernetes`: the Helm chart. `examples/envoy`: the authenticating
   proxy, run unmodified (filled with `envsubst`) by the kind test.
 
 ## Constraints
 
 - **Read-only.** Never add a create, update, patch or delete call against the cluster.
-- **Identities go back byte for byte.** A signal or resync carries the watch set's identity
-  exactly as served; never rebuild one from the object.
+- **A resource type and an identity name an object**, and both go back byte for byte. Never
+  rebuild an identity from the object. Several names can be one object in the cluster; each is
+  signalled and reported.
 - **Uncovered is not absent.** An object the watcher cannot see (forbidden, unknown kind,
   unsynced) is reported `uncovered` with a reason, never `absent`.
 - **No content leaves the process.** Signals carry metadata only; bodies are digested in the

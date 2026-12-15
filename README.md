@@ -6,7 +6,9 @@ seconds when one changes. The engine confirms each change by reading the resourc
 its provider before it reports drift. The watcher only reads (get, list, watch), and it only
 dials out: nothing connects to it but the kubelet's probes and a metrics scraper.
 
-> The watcher needs a Turf engine that serves the drift signals protocol: Turf 1.6 or later.
+> The watcher needs Turf 1.7.1 or later, so upgrade the engine first. With an older engine it
+> stays not ready and says so, from the time a workspace binds the source. A watcher before
+> 0.3.0 works with both.
 
 ## How it fits
 
@@ -67,7 +69,7 @@ aliased block per cluster (`west`, `east`) and bind `kubernetes.west` and `kuber
    every 30 seconds. It never names a workspace; the engine routes each event to the
    workspaces that manage the object.
 
-The wire contract is in [`docs/protocol.md`](docs/protocol.md).
+The wire contract is the [drift signals protocol](https://github.com/turfbuild/turf-watcher-go/blob/v0.1.0/docs/protocol.md).
 
 ## Install
 
@@ -178,7 +180,7 @@ reason, never as `absent`, and the watcher keeps retrying it.
 
 Sent to the engine:
 
-- identities, exactly as the watch set gave them (`api_version`, `kind`, `namespace`, `name`)
+- resource types and identities, exactly as the watch set gave them (`api_version`, `kind`, `namespace`, `name`)
 - resource versions
 - change kinds: `created`, `deleted`, `spec`, `metadata`, `data`
 - the names of the field managers that wrote, and whether the change looks like the
@@ -200,7 +202,8 @@ the few the watch set names.
 ### Field managers
 
 `echo` is set when every field manager that wrote is one of `--own-managers`, by default
-the two that `hashicorp/kubernetes` writes as:
+the two that `hashicorp/kubernetes` writes as. A signal that merges several changes is an echo
+only if each of them was.
 
 | Resource | Field manager | Operation |
 |---|---|---|
@@ -264,7 +267,8 @@ pass the rest with `extraArgs` or `extraEnv`.
 
 ## Metrics
 
-On `--metrics-address`, at `/metrics`, labelled by provider type:
+On `--metrics-address`, at `/metrics`. Every one has a `provider` label, the provider type,
+and a `source` label, the drift source:
 
 | Metric | |
 |---|---|
@@ -274,7 +278,7 @@ On `--metrics-address`, at `/metrics`, labelled by provider type:
 | `turf_watcher_resyncs_total{cause}` | Resyncs delivered, by cause. |
 | `turf_watcher_informers` | Informers running. |
 | `turf_watcher_watch_set_version` | The watch set version last applied. |
-| `turf_watcher_watch_set_items` | Identities in that watch set. |
+| `turf_watcher_watch_set_items` | Objects in that watch set. |
 
 Plus the Go and process collectors.
 
@@ -306,10 +310,14 @@ make image     # the image, for the local platform
 make teste2e   # the chart behind examples/envoy on a kind cluster (docker, kind, kubectl, helm, jq, envsubst)
 ```
 
-`make teste2e` runs the watcher from the chart against `fake-signals`, an in-memory
-stand-in for the engine's endpoint, behind the Envoy example, and checks resyncs, signals,
-heartbeats, the proxy's answers, narrowed RBAC, watch set changes and readiness. `KEEP=1`
-keeps the cluster.
+The parts every Turf watcher shares, such as the engine client, the queue and delivery, come
+from [turf-watcher-go](https://github.com/turfbuild/turf-watcher-go). This repository has the
+Kubernetes half.
+
+`make teste2e` runs the watcher from the chart against that library's `fake-signals`, an
+in-memory stand-in for the engine's endpoint, behind the Envoy example, and checks resyncs,
+signals, heartbeats, the proxy's answers, narrowed RBAC, watch set changes and readiness.
+`KEEP=1` keeps the cluster.
 
 ## Community
 

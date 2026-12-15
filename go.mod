@@ -6,6 +6,7 @@ toolchain go1.27.5
 
 require (
 	github.com/prometheus/client_golang v1.24.0
+	github.com/turfbuild/turf-watcher-go v0.1.0
 	k8s.io/apimachinery v0.37.1
 	k8s.io/client-go v0.37.1
 	sigs.k8s.io/controller-runtime v0.25.2

@@ -3,7 +3,7 @@ package controller
 import (
 	"sort"
 
-	"github.com/turfbuild/turf-watcher-kubernetes/watcher"
+	"github.com/turfbuild/turf-watcher-go/watcher"
 )
 
 // statusSubresource is left out of the managers a signal names: an entry on
@@ -98,32 +98,4 @@ func sortedKeys(set map[string]bool) []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-// unionKinds and unionStrings merge two sorted lists into a sorted, distinct
-// one.
-func unionKinds(a, b []watcher.ChangeKind) []watcher.ChangeKind {
-	set := map[string]bool{}
-	for _, k := range a {
-		set[string(k)] = true
-	}
-	for _, k := range b {
-		set[string(k)] = true
-	}
-	var out []watcher.ChangeKind
-	for _, k := range sortedKeys(set) {
-		out = append(out, watcher.ChangeKind(k))
-	}
-	return out
-}
-
-func unionStrings(a, b []string) []string {
-	set := map[string]bool{}
-	for _, s := range a {
-		set[s] = true
-	}
-	for _, s := range b {
-		set[s] = true
-	}
-	return sortedKeys(set)
 }

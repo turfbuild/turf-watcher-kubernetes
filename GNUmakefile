@@ -19,7 +19,7 @@ default: build
 
 .PHONY: build
 build:
-	go build -ldflags "-X main.version=$(VERSION)" -o bin/ ./cmd/turf-watcher-kubernetes ./watcher/signalstest/cmd/fake-signals
+	go build -ldflags "-X main.version=$(VERSION)" -o bin/ ./cmd/turf-watcher-kubernetes github.com/turfbuild/turf-watcher-go/cmd/fake-signals
 
 # Unit tests: client-go fakes and the in-memory endpoint, no cluster. The
 # integration test skips without TURF_WATCHER_INTEGRATION.

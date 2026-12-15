@@ -7,7 +7,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/turfbuild/turf-watcher-kubernetes/watcher"
+	"github.com/turfbuild/turf-watcher-go/watcher"
 )
 
 func mfe(manager, op, sub string, t int64, fields string) metav1.ManagedFieldsEntry {
